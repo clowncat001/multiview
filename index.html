@@ -64,6 +64,9 @@
   /* 「外部で開く」はメイン窓だけ。副窓では画面幅によらず出さない
      （メインに切り替えればその窓に表示される） */
   .win:not(.main) .bar .ext{display:none !important}
+  /* 「音声を有効にする」もメイン窓だけ（自動再生で音声が止められた場合の導線） */
+  .win:not(.main) .bar .sound{display:none !important}
+  .win .bar button.sound{border-color:var(--accent);color:var(--accent);font-weight:700}
   .win{background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;
     display:flex;flex-direction:column}
   .win.main{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
@@ -132,7 +135,8 @@
   <div id="stage" class="layout-main"></div>
   <div class="empty" id="emptyState">
     配信中一覧から選んで開くか、下のURL欄から窓を追加してください（最大6窓）。<br>
-    窓の再生ボタンを押すと再生が始まります。音声はメイン窓のみで、副窓はミュートです。
+    窓を開くと自動で再生が始まります。音声はメイン窓のみで、副窓はミュートです。
+    メインの音声が出ない場合は「音声を有効にする」ボタンを押してください。
   </div>
 
   <h2>URLから窓を追加</h2>
@@ -146,7 +150,11 @@
 
   <p class="note" style="margin-top:18px">
     広告について：公式プレイヤーを使うため、YouTube／Twitchの広告が表示される場合があります。
-    自動スキップは行いません。スキップできる広告はプレイヤー内のボタンで飛ばしてください。<br>
+    自動スキップは行いません。スキップできる広告は、一定時間後にプレイヤー右下に出る
+    スキップボタンで飛ばしてください（スキップ不可の広告や、ボタンが出るまでの待ちは
+    公式プレイヤーの仕様です）。動画画面自体をタップすると公式プレイヤーの仕様で
+    再生／一時停止が切り替わるため、音声はメイン窓バーの「音声を有効にする」ボタンで
+    有効化してください。字幕は初期オフにしています（プレイヤー設定で変更できます）。<br>
     Twitchは小さな副窓だと表示が制限される場合があります。その場合はメイン窓に切り替えてみてください。
   </p>
 
@@ -192,6 +200,7 @@ var MAX = 6;
 var LS_KEY = "vspo-multiview-v1";
 var state = { windows: [], mainId: null, layout: "main" };
 var seq = 0;
+var audioUnlocked = false; // ユーザーが画面をタップしたら true（メイン音声を有効化できる）
 
 function ancestorOriginList(){
   var list = [];
@@ -229,20 +238,27 @@ function desiredMuted(w){ return w.id !== state.mainId; }
 /* 初期srcは窓ごとに一度だけ決める。以後のミュート切替はプレイヤーAPIで行い、
    srcの書き換え（＝再読み込み）はしない。 */
 function embedSrc(w){
-  var mute = desiredMuted(w) ? "1" : "0";
+  /* 自動再生を確実に始めるため、メイン窓もまずミュートで開始する
+     （音声付き自動再生はブラウザのポリシーで止められることがある）。
+     メインの音声は再生開始後にプレイヤーAPIで解除を試み、
+     駄目なら最初のタップで有効化する。playsinlineでiPhoneでもインライン再生。 */
   if (w.kind === "yt-video"){
-    var q = "autoplay=1&mute=" + mute + "&playsinline=1&rel=0&enablejsapi=1";
+    /* controls=1を明示し、広告のスキップボタンなど公式プレイヤーの
+       操作UIを隠さない。cc_load_policy=0で字幕をデフォルトオフにする
+       （ユーザー設定で字幕が優先される場合に備え、準備完了後に
+       プレイヤーAPIでも字幕モジュールをオフにする）。 */
+    var q = "autoplay=1&mute=1&playsinline=1&rel=0&controls=1" +
+      "&cc_load_policy=0&enablejsapi=1";
     if (/^https?:$/.test(location.protocol) && location.origin && location.origin !== "null")
       q += "&origin=" + encodeURIComponent(location.origin);
     return "https://www.youtube.com/embed/" + encodeURIComponent(w.ref) + "?" + q;
   }
-  var muted = desiredMuted(w) ? "true" : "false";
   if (w.kind === "twitch-video"){
     return "https://player.twitch.tv/?video=" + encodeURIComponent(w.ref) +
-      twitchParentParams() + "&autoplay=true&muted=" + muted;
+      twitchParentParams() + "&autoplay=true&muted=true";
   }
   return "https://player.twitch.tv/?channel=" + encodeURIComponent(w.ref) +
-    twitchParentParams() + "&autoplay=true&muted=" + muted;
+    twitchParentParams() + "&autoplay=true&muted=true";
 }
 function externalUrl(w){
   if (w.kind === "yt-video") return "https://www.youtube.com/watch?v=" + w.ref;
@@ -253,7 +269,10 @@ function externalUrl(w){
 function makeWindow(kind, ref, label, color, live){
   return {id: ++seq, kind:kind, ref:ref, label:label, color:color || "#888",
     live:!!live, playing:false, ready:false,
-    el:null, poster:null, posterHint:null, stopBtn:null,
+    el:null, poster:null, posterHint:null, stopBtn:null, soundBtn:null, screen:null,
+    ytMuted:null, ytState:null, confirmedUnmuted:false,
+    autoUnmuteTried:false, autoUnmuteAt:0, autoUnmuteFailed:false,
+    autoUnmuteTimer:null, autoUnmuteRetries:0, captionsOffAttempts:0,
     iframe:null, twPlayer:null, playerStarted:false};
 }
 function validSpec(kind, ref){
@@ -371,16 +390,29 @@ function applyQueryWindows(){
 }
 
 /* ---- プレイヤーAPI（ミュート・再生・停止。再読み込みなし） ---- */
-function ytCommand(w, func){
+function ytCommand(w, func, args){
   if (!w.iframe || !w.iframe.contentWindow) return;
   try{
     w.iframe.contentWindow.postMessage(
-      JSON.stringify({event:"command", func:func, args:[]}),
+      JSON.stringify({event:"command", func:func, args:args || []}),
       "https://www.youtube.com");
   }catch(e){}
 }
-function setMuted(w, muted){
+/* 字幕を初期オフにする。cc_load_policy=0だけではユーザー設定が
+   優先されることがあるため、APIでも字幕トラック解除＋モジュール停止を送る。
+   準備完了時と最初の再生開始時の最大2回まで（後から手動で字幕を
+   オンにした場合に、再生のたびに消してしまわないため）。 */
+function disableCaptions(w){
+  if (!isYT(w) || w.captionsOffAttempts >= 2) return;
+  w.captionsOffAttempts++;
+  ytCommand(w, "setOption", ["captions", "track", {}]);
+  ytCommand(w, "unloadModule", ["captions"]);
+}
+function setMuted(w, muted, force){
   if (!w.playerStarted) return;
+  /* ユーザー操作なしでのミュート解除は、自動再生直後の試行（force）以外しない。
+     準備完了前に解除してしまうと自動再生自体が止められることがあるため。 */
+  if (!muted && !audioUnlocked && !force) return;
   if (isYT(w)){
     ytCommand(w, muted ? "mute" : "unMute");
   } else if (w.twPlayer){
@@ -401,24 +433,126 @@ function applyMuteChange(oldMainId, newMainId){
     var w = state.windows.filter(function(x){ return x.id === id; })[0];
     if (w && w.playing) applyDesiredMute(w);
   });
+  var nm = state.windows.filter(function(x){ return x.id === newMainId; })[0];
+  if (nm && nm.playing && !audioUnlocked) scheduleAutoUnmute(nm);
 }
+/* 画面のどこかをタップしたらメインの音声を有効化する
+   （iframe内のタップは親に届かないため、メイン窓のバーにもボタンを出す） */
+function unlockAudio(){
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  state.windows.forEach(function(w){
+    if (w.playing) applyDesiredMute(w);
+    syncWindow(w);
+  });
+}
+document.addEventListener("pointerdown", function(e){
+  if (audioUnlocked) return;
+  var t = e.target;
+  // メイン入替・停止・閉じる・外部で開くは、その操作自体で音声状態を決める
+  if (t && t.closest && t.closest(".make-main,.stop,.close,.ext")) return;
+  unlockAudio();
+}, true);
 function pausePlayer(w){
   if (!w.playerStarted) return;
   if (isYT(w)) ytCommand(w, "pauseVideo");
   else if (w.twPlayer){ try{ w.twPlayer.pause(); }catch(e){} }
 }
-function resumePlayer(w){
+function playPlayer(w){
   if (!w.playerStarted) return;
   if (isYT(w)) ytCommand(w, "playVideo");
   else if (w.twPlayer){ try{ w.twPlayer.play(); }catch(e){} }
-  applyDesiredMute(w);
+}
+function resumePlayer(w){
+  if (!w.playerStarted) return;
+  playPlayer(w);
+  if (audioUnlocked || desiredMuted(w)) applyDesiredMute(w);
+  else scheduleAutoUnmute(w); // メインはまずミュート再生し、直後に音声解除を試みる
+}
+/* 自動再生が始まった頃に、メイン窓のミュート解除を一度だけ試みる。
+   窓作成直後（startPlayback）などプレイヤー準備完了前に呼ばれても、
+   ここで諦めず、準備完了・再生開始まで再試行を続ける。
+   YouTube／Twitch共通で、再生開始・準備完了の各タイミングから呼ぶ。 */
+function scheduleAutoUnmute(w){
+  if (!w || audioUnlocked || w.autoUnmuteTried || w.id !== state.mainId) return;
+  if (w.autoUnmuteTimer) return; // 既に予約済みなら二重に張らない
+  var delay = (w.ready && w.playing) ? 900 : 600;
+  w.autoUnmuteTimer = setTimeout(function(){
+    w.autoUnmuteTimer = null;
+    tryAutoUnmute(w);
+  }, delay);
+}
+function tryAutoUnmute(w){
+  if (audioUnlocked || w.autoUnmuteTried || w.id !== state.mainId) return;
+  if (state.windows.indexOf(w) === -1) return; // 閉じられた窓は追わない
+  if (!w.playing){ w.autoUnmuteRetries = 0; return; } // 再開時に改めて予約される
+  /* 準備完了前、またはYouTubeでまだ再生状態（1）になっていない間は
+     ミュート解除を送らず再試行する（早く解除すると自動再生自体が
+     止められることがあるため）。状態が取得できていない（null）場合は
+     準備完了を根拠に進める。 */
+  var ytNotPlayingYet = isYT(w) && w.ytState !== null && w.ytState !== 1;
+  if (!w.ready || ytNotPlayingYet){
+    if (++w.autoUnmuteRetries <= 30){
+      scheduleAutoUnmute(w);
+    } else {
+      // 約18秒待っても再生が始まらない場合は諦め、音声ボタンに委ねる。
+      // その後onReady／再生開始が来れば再試行回数はリセットされる。
+      w.autoUnmuteFailed = true;
+      syncWindow(w);
+    }
+    return;
+  }
+  w.autoUnmuteTried = true;
+  w.autoUnmuteAt = Date.now();
+  setMuted(w, false, true);
+  setTimeout(function(){ verifyAutoUnmute(w); }, 1400);
+}
+function verifyAutoUnmute(w){
+  if (audioUnlocked || w.id !== state.mainId) return;
+  var stillMuted = null, paused = false;
+  if (isYT(w)){
+    stillMuted = w.ytMuted;
+    paused = (w.ytState === 2);
+  } else if (w.twPlayer){
+    try{ stillMuted = w.twPlayer.getMuted(); }catch(e){}
+    try{ paused = !!(w.twPlayer.isPaused && w.twPlayer.isPaused()); }catch(e){}
+  }
+  if (stillMuted === false && !paused){
+    w.confirmedUnmuted = true;
+  } else {
+    w.autoUnmuteFailed = true;
+    if (paused && w.playing){ setMuted(w, true, true); playPlayer(w); }
+  }
+  syncWindow(w);
+}
+/* 音声解除が原因で止まったら、ミュートに戻して再生を続ける（音声はタップ待ち） */
+function recoverFromAutoUnmutePause(w){
+  if (audioUnlocked || !w.playing || !w.autoUnmuteAt) return;
+  if (Date.now() - w.autoUnmuteAt > 3500) return;
+  w.autoUnmuteAt = 0;
+  w.autoUnmuteFailed = true;
+  w.confirmedUnmuted = false;
+  setMuted(w, true, true);
+  playPlayer(w);
+  syncWindow(w);
 }
 /* プレイヤー準備完了時：その時点の希望状態（再生/停止・ミュート）を反映する */
 function onPlayerReady(w){
   if (w.ready) return;
   w.ready = true;
-  applyDesiredMute(w);
-  if (w.playing) resumePlayer(w); else pausePlayer(w);
+  w.autoUnmuteRetries = 0; // 準備完了を機に自動ミュート解除を再試行できるように
+  disableCaptions(w);
+  if (desiredMuted(w)) applyDesiredMute(w); // 副窓はミュート確定
+  if (w.playing){
+    resumePlayer(w);
+    /* メイン窓はここ（準備完了時）でも自動ミュート解除を予約する。
+       resumePlayer内でも予約するが、タイマーガードで二重にはならない。
+       setMutedの通常ガード（ユーザー操作なしの解除抑止）を通さず、
+       再生開始後にforce付きで一度だけ試行するのがこの経路。 */
+    scheduleAutoUnmute(w);
+  } else {
+    pausePlayer(w);
+  }
 }
 /* YouTubeからのpostMessageで準備完了を検知する */
 window.addEventListener("message", function(e){
@@ -432,9 +566,36 @@ window.addEventListener("message", function(e){
   if (typeof data === "string"){
     try{ data = JSON.parse(data); }catch(err){ return; }
   }
-  if (data && (data.event === "onReady" || data.event === "infoDelivery" ||
-               data.event === "onStateChange")){
+  if (!data) return;
+  var info = data.info;
+  var prevYtState = w.ytState;
+  if (info && typeof info === "object"){
+    if (typeof info.muted === "boolean"){
+      w.ytMuted = info.muted;
+      if (!info.muted && w.id === state.mainId && !w.confirmedUnmuted){
+        w.confirmedUnmuted = true;
+        syncWindow(w);
+      }
+    }
+    if (typeof info.playerState === "number") w.ytState = info.playerState;
+  } else if (typeof info === "number" && data.event === "onStateChange"){
+    w.ytState = info;
+  }
+  if (w.ytState === 2) recoverFromAutoUnmutePause(w);
+  if (data.event === "onReady" || data.event === "infoDelivery" ||
+      data.event === "onStateChange"){
     onPlayerReady(w);
+  }
+  /* YouTubeで再生が始まった瞬間（状態1への遷移）にも自動ミュート解除を
+     予約する。準備完了より再生開始が遅れた場合や、再試行上限に達した
+     後で再生が始まった場合でも、ここから試行できる。 */
+  if (w.ytState === 1 && prevYtState !== 1){
+    // 字幕モジュールが遅れて読み込まれた場合の2回目（少し待ってから）
+    setTimeout(function(){ disableCaptions(w); }, 1200);
+    if (!w.autoUnmuteTried){
+      w.autoUnmuteRetries = 0;
+      if (w.playing) scheduleAutoUnmute(w);
+    }
   }
 });
 
@@ -449,6 +610,7 @@ function ensurePlayer(w, screen){
     f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
     f.setAttribute("allowfullscreen", "");
     f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    f.setAttribute("playsinline", "");
     f.addEventListener("load", function(){
       // YouTube IFrame APIのイベント購読開始（onReady等を受け取るため）
       try{
@@ -468,14 +630,28 @@ function ensurePlayer(w, screen){
       width: "100%", height: "100%",
       parent: twitchParents(),
       autoplay: true,
-      muted: desiredMuted(w)
+      muted: true
     };
     if (w.kind === "twitch-video") opts.video = w.ref;
     else opts.channel = w.ref;
     try{
       w.twPlayer = new window.Twitch.Player(host.id, opts);
-      w.twPlayer.addEventListener(window.Twitch.Player.READY, function(){
+      var TP = window.Twitch.Player;
+      w.twPlayer.addEventListener(TP.READY, function(){
+        var f = host.querySelector("iframe");
+        if (f) f.setAttribute("playsinline", "");
         onPlayerReady(w);
+      });
+      w.twPlayer.addEventListener(TP.PLAY || "play", function(){
+        if (w.playing) scheduleAutoUnmute(w);
+      });
+      w.twPlayer.addEventListener(TP.PAUSE || "pause", function(){
+        recoverFromAutoUnmutePause(w);
+      });
+      w.twPlayer.addEventListener(TP.PLAYBACK_BLOCKED || "playback_blocked", function(){
+        // 自動再生が止められたらポスターに戻し、タップで再生できるようにする
+        w.playing = false;
+        syncWindow(w);
       });
     }catch(e){
       w.twPlayer = null;
@@ -492,6 +668,12 @@ function createTwitchIframe(w, screen){
   f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
   f.setAttribute("allowfullscreen", "");
   f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+  f.setAttribute("playsinline", "");
+  f.addEventListener("load", function(){
+    // 公式JS APIが使えない場合でも、読み込み完了を準備完了とみなして
+    // 自動ミュート解除の再試行が進むようにする
+    onPlayerReady(w);
+  });
   w.iframe = f;
   screen.appendChild(f);
 }
@@ -525,6 +707,17 @@ function createWindowEl(w){
   var tag = document.createElement("span");
   tag.className = "main-tag"; tag.textContent = "メイン・音声あり";
   bar.appendChild(tag);
+  var sound = document.createElement("button");
+  sound.className = "sound";
+  sound.textContent = "音声を有効にする";
+  sound.style.display = "none";
+  sound.addEventListener("click", function(){
+    unlockAudio();
+    applyDesiredMute(w);
+    syncWindow(w);
+  });
+  bar.appendChild(sound);
+  w.soundBtn = sound;
 
   var stop = document.createElement("button");
   stop.className = "stop";
@@ -565,6 +758,7 @@ function createWindowEl(w){
   var hint = document.createElement("span"); hint.className = "hint";
   p.appendChild(pn); p.appendChild(play); p.appendChild(hint);
   p.addEventListener("click", function(){
+    unlockAudio();
     var first = !w.playerStarted;
     w.playing = true;
     ensurePlayer(w, screen);
@@ -574,7 +768,7 @@ function createWindowEl(w){
   screen.appendChild(p);
   box.appendChild(screen);
 
-  w.el = box; w.poster = p; w.posterHint = hint;
+  w.el = box; w.poster = p; w.posterHint = hint; w.screen = screen;
   return box;
 }
 function syncWindow(w){
@@ -585,7 +779,14 @@ function syncWindow(w){
   var idx = state.windows.indexOf(w);
   w.el.style.order = isMain ? 0 : idx + 1;
   w.stopBtn.style.display = w.playing ? "" : "none";
+  if (w.soundBtn) w.soundBtn.style.display =
+    (isMain && w.playing && !audioUnlocked && !w.confirmedUnmuted) ? "" : "none";
+  /* 再生中はポスターを完全に消し、クリックも受け付けない。
+     プレイヤーの上にオーバーレイを重ねると広告のスキップボタンなど
+     公式UIの操作を奪ってしまうため、音声有効化はバーのボタン式に限る。 */
   w.poster.style.display = w.playing ? "none" : "";
+  w.poster.style.pointerEvents = w.playing ? "none" : "";
+  w.poster.style.visibility = w.playing ? "hidden" : "";
   var isVideo = (w.kind === "yt-video" && !w.live) || w.kind === "twitch-video";
   w.posterHint.textContent = (isYT(w) ? "YouTube" : "Twitch") +
     (isVideo ? "動画" : "ライブ") + "を再生" + (isMain ? "（音声あり）" : "（ミュート）");
@@ -599,6 +800,20 @@ function flashCount(msg){
   el.textContent = msg;
   setTimeout(renderCount, 2200);
 }
+/* 窓が作られたら、ポスターのタップ待ちにせず自動再生する */
+function startPlayback(w){
+  if (w.playerStarted){
+    if (w.playing) scheduleAutoUnmute(w);
+    return;
+  }
+  w.playing = true;
+  ensurePlayer(w, w.screen);
+  syncWindow(w);
+  /* この時点ではプレイヤー未準備のことが多いが、scheduleAutoUnmuteは
+     準備完了・再生開始まで再試行するので、ここで予約しておく。
+     メイン窓の音声は再生開始後に自動で解除を試みる。 */
+  scheduleAutoUnmute(w);
+}
 /* レイアウト・順序・クラスだけを同期する。既存窓のDOM/iframeには触らない。 */
 function syncLayout(){
   var stage = document.getElementById("stage");
@@ -608,8 +823,10 @@ function syncLayout(){
   document.getElementById("layoutGrid").setAttribute("aria-pressed", state.layout === "grid");
   renderCount();
   state.windows.forEach(function(w){
-    if (!w.el) stage.appendChild(createWindowEl(w)); // 新規窓だけ追加
+    var isNew = !w.el;
+    if (isNew) stage.appendChild(createWindowEl(w)); // 新規窓だけ追加
     syncWindow(w);
+    if (isNew) startPlayback(w); // 新規窓は自動再生（URL追加・引き継ぎとも）
   });
 }
 
@@ -628,6 +845,7 @@ function removeWindow(w){
   state.windows = state.windows.filter(function(x){ return x.id !== w.id; });
   if (w.el) w.el.remove(); // 対象窓だけ取り除く
   if (wasMain){
+    audioUnlocked = true; // 閉じる操作はユーザー操作
     state.mainId = state.windows.length ? state.windows[0].id : null;
     syncLayout();
     if (state.mainId != null) applyMuteChange(null, state.mainId);
@@ -637,6 +855,7 @@ function removeWindow(w){
 }
 function setMain(id){
   if (state.mainId === id) return;
+  audioUnlocked = true; // メイン入替はユーザー操作
   var oldMainId = state.mainId;
   state.mainId = id;
   syncLayout(); // 順序・大きさはCSSのみ。iframeは再生成・移動しない
@@ -728,7 +947,7 @@ window.addEventListener("hashchange", function(){
     "ancestorOrigins：<b></b><br>" +
     "referrerのホスト名：<b></b><br>Twitch parent：<b></b><br>" +
     "窓指定（?w= / #w=）：<b></b><br>YouTube埋め込み：<b></b><br>" +
-    "ミュート切替：<b></b>";
+    "自動再生：<b></b><br>ミュート切替：<b></b>";
   var vals = [location.origin || "(空)", location.protocol,
     location.hostname || "(空)",
     (location.host || "(空)") + location.pathname,
@@ -740,7 +959,8 @@ window.addEventListener("hashchange", function(){
     queryWindowCount === null ? "(なし)"
       : queryWindowSource + " " + queryWindowCount + "件",
     "www.youtube.com/embed/…（origin=" + (location.origin || "(なし)") +
-      " / referrerpolicy=strict-origin-when-cross-origin）",
+      " / controls=1 / cc_load_policy=0 / referrerpolicy=strict-origin-when-cross-origin）",
+    "窓を開くとミュートで自動再生開始（playsinline）。メインは準備完了・再生開始後に音声解除を試み（未準備なら再試行）、駄目なら「音声を有効にする」ボタンで有効化。字幕は初期オフ",
     "プレイヤーAPI（YouTube postMessage / Twitch公式JS API）。メイン入替・レイアウト切替でiframeは再読み込みしません"];
   var bs = document.getElementById("diag").querySelectorAll("b");
   vals.forEach(function(v,i){ bs[i].textContent = v; });
