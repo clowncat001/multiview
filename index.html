@@ -263,39 +263,16 @@ function validSpec(kind, ref){
   return false; // yt-live（live_stream?channel=）は不安定なため受け付けない
 }
 
-function save(){
-  try{
-    localStorage.setItem(LS_KEY, JSON.stringify({
-      windows: state.windows.map(function(w){
-        return {kind:w.kind, ref:w.ref, label:w.label, color:w.color, live:!!w.live};
-      }),
-      mainIndex: state.windows.findIndex(function(w){ return w.id === state.mainId; }),
-      layout: state.layout
-    }));
-  }catch(e){}
-}
-function load(){
-  try{
-    var raw = localStorage.getItem(LS_KEY);
-    if (!raw) return;
-    var d = JSON.parse(raw);
-    if (!d || !Array.isArray(d.windows)) return;
-    state.windows = d.windows.filter(function(w){ return validSpec(w.kind, w.ref); })
-      .slice(0, MAX).map(function(w){
-        var m = findMember(w.label);
-        return makeWindow(w.kind, w.ref, w.label, m ? m.color : w.color, w.live);
-      });
-    var mi = (typeof d.mainIndex === "number" && state.windows[d.mainIndex]) ? d.mainIndex : 0;
-    state.mainId = state.windows.length ? state.windows[mi].id : null;
-    if (d.layout === "grid" || d.layout === "main") state.layout = d.layout;
-  }catch(e){}
-}
+/* 窓構成は保存しない。開いたときは #w= / ?w= の引き継ぎ指定がある場合のみ窓を表示し、
+   指定がなければ窓ゼロで始まる（配信が終わった窓が次回残らないようにするため）。
+   旧バージョンが保存したデータが残っていれば削除する。 */
+try{ localStorage.removeItem(LS_KEY); }catch(e){}
 
 /* ---- URLでの窓指定 ----
    ?w=yt:VIDEO_ID:memberKey,tw:TWITCH_CHANNEL:memberKey&main=0
    #w=yt:VIDEO_ID:memberKey,tw:TWITCH_CHANNEL:memberKey&main=0 （ハッシュ形式も可）
    配信中一覧側から具体的なvideoIdを渡してもらうための入口。
-   指定がある場合は保存済み構成より優先する。不正な項目は無視する。
+   指定がない場合は窓ゼロで始まる。不正な項目は無視する。
    既に開いている同じ窓はそのまま使い回し、再生中のiframeに触らない。 */
 function normalizeKey(s){
   return String(s || "").toLowerCase().replace(/[\s\-_・]/g, "");
@@ -643,7 +620,7 @@ function addWindow(kind, ref, label, color, live){
   var w = makeWindow(kind, ref, label, color, live);
   state.windows.push(w);
   if (!state.mainId) state.mainId = w.id;
-  save(); syncLayout();
+  syncLayout();
   document.getElementById("stage").scrollIntoView({behavior:"smooth", block:"start"});
 }
 function removeWindow(w){
@@ -657,13 +634,12 @@ function removeWindow(w){
   } else {
     syncLayout();
   }
-  save();
 }
 function setMain(id){
   if (state.mainId === id) return;
   var oldMainId = state.mainId;
   state.mainId = id;
-  save(); syncLayout(); // 順序・大きさはCSSのみ。iframeは再生成・移動しない
+  syncLayout(); // 順序・大きさはCSSのみ。iframeは再生成・移動しない
   applyMuteChange(oldMainId, id); // 音声切替は旧メイン・新メインへのAPI送信のみ
 }
 
@@ -719,19 +695,18 @@ document.getElementById("urlInput").addEventListener("keydown", function(e){
 });
 
 document.getElementById("layoutMain").addEventListener("click", function(){
-  state.layout = "main"; save(); syncLayout();
+  state.layout = "main"; syncLayout();
 });
 document.getElementById("layoutGrid").addEventListener("click", function(){
-  state.layout = "grid"; save(); syncLayout();
+  state.layout = "grid"; syncLayout();
 });
 document.getElementById("clearAll").addEventListener("click", function(){
   state.windows.forEach(function(w){ if (w.el) w.el.remove(); });
-  state.windows = []; state.mainId = null; save(); syncLayout();
+  state.windows = []; state.mainId = null; syncLayout();
 });
 
-load();               // 保存済み構成（レイアウト含む）をまず復元
-syncLayout();
-applyQueryWindows();  // ?w= / #w= があれば窓構成はそちらを優先（保存はしない）
+syncLayout();         // 窓ゼロの状態で開始
+applyQueryWindows();  // ?w= / #w= の引き継ぎ指定がある場合のみ窓を表示
 window.addEventListener("hashchange", function(){
   applyQueryWindows();
 });
