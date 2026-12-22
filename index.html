@@ -706,9 +706,25 @@ function ensurePlayer(w, screen){
     try{
       w.twPlayer = new window.Twitch.Player(host.id, opts);
       var TP = window.Twitch.Player;
+      // Brave等のWebKit系ブラウザで自動再生を通すため、iframe生成直後に
+      // autoplay許可とplaysinlineを付ける（READY後では遅い場合がある）
+      var tf = host.querySelector("iframe");
+      if (tf){
+        tf.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+        tf.setAttribute("allowfullscreen", "");
+        tf.setAttribute("playsinline", "");
+        w.iframe = tf;
+      }
       w.twPlayer.addEventListener(TP.READY, function(){
         var f = host.querySelector("iframe");
-        if (f) f.setAttribute("playsinline", "");
+        if (f){
+          f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+          f.setAttribute("playsinline", "");
+          w.iframe = f;
+        }
+        // ミュート状態で再生を明示的に試行する
+        try{ w.twPlayer.setMuted(true); }catch(e){}
+        try{ w.twPlayer.play(); }catch(e){}
         onPlayerReady(w);
       });
       w.twPlayer.addEventListener(TP.PLAY || "play", function(){
