@@ -155,7 +155,9 @@
     公式プレイヤーの仕様です）。動画画面自体をタップすると公式プレイヤーの仕様で
     再生／一時停止が切り替わるため、音声はメイン窓バーの「音声を有効にする」ボタンで
     有効化してください。字幕は初期オフにしています（プレイヤー設定で変更できます）。<br>
-    Twitchは小さな副窓だと表示が制限される場合があります。その場合はメイン窓に切り替えてみてください。
+    Twitchは小さな副窓だと表示が制限される場合があります。その場合はメイン窓に切り替えてみてください。<br>
+    再生中は画面が自動で消灯・ロックしないようにしています（対応ブラウザのみ。
+    窓を全部閉じるか停止すると通常どおり消灯します）。
   </p>
 
   <details>
@@ -201,6 +203,73 @@ var LS_KEY = "vspo-multiview-v1";
 var state = { windows: [], mainId: null, layout: "main" };
 var seq = 0;
 var audioUnlocked = false; // ユーザーが画面をタップしたら true（メイン音声を有効化できる）
+
+/* ---- 画面の自動ロック／消灯防止（Screen Wake Lock API） ----
+   窓が1つでも再生中なら wake lock を保持し、窓ゼロ・全停止で解除する。
+   ページ非表示で自動解除されたら、再表示時（visibilitychange）に再取得する。
+   非対応・取得失敗（ユーザー操作前で許可されない等）は黙って無視し、
+   次のタップで再試行する。再生自体には影響させない。 */
+var wakeLockSentinel = null;
+var wakeLockRequesting = false;
+var wakeLockLastAttempt = 0;
+function anyPlaying(){
+  return state.windows.some(function(w){ return w.playing; });
+}
+function wakeLockStatusText(){
+  if (!("wakeLock" in navigator)) return "非対応（このブラウザでは使えません）";
+  if (wakeLockSentinel) return "有効（再生中は画面の自動消灯を防止）";
+  if (anyPlaying()) return "取得待ち／取得できませんでした（画面をタップすると再試行）";
+  return "待機中（再生開始で有効化）";
+}
+function refreshWakeLockDiag(){
+  var el = document.getElementById("wakeLockDiag");
+  if (el) el.textContent = wakeLockStatusText();
+}
+function releaseWakeLock(){
+  var s = wakeLockSentinel;
+  wakeLockSentinel = null;
+  if (s){ try{ s.release().catch(function(){}); }catch(e){} }
+  refreshWakeLockDiag();
+}
+function updateWakeLock(force){
+  if (!("wakeLock" in navigator)) return;
+  if (!anyPlaying()){ releaseWakeLock(); return; }
+  if (wakeLockSentinel || wakeLockRequesting) return;
+  if (document.visibilityState !== "visible") return;
+  var now = Date.now();
+  if (!force && now - wakeLockLastAttempt < 2000) return; // 失敗時の連打防止
+  wakeLockLastAttempt = now;
+  wakeLockRequesting = true;
+  try{
+    navigator.wakeLock.request("screen").then(function(sentinel){
+      wakeLockRequesting = false;
+      // 取得中に窓が全部閉じられた／非表示になった場合はすぐ解除する
+      if (!anyPlaying() || document.visibilityState !== "visible"){
+        try{ sentinel.release().catch(function(){}); }catch(e){}
+        refreshWakeLockDiag();
+        return;
+      }
+      wakeLockSentinel = sentinel;
+      sentinel.addEventListener("release", function(){
+        // 非表示化などで自動解除されたら参照を消す（再表示時に再取得）
+        if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+        refreshWakeLockDiag();
+      });
+      refreshWakeLockDiag();
+    }).catch(function(){
+      wakeLockRequesting = false;
+      refreshWakeLockDiag();
+    });
+  }catch(e){
+    wakeLockRequesting = false;
+  }
+}
+document.addEventListener("visibilitychange", function(){
+  if (document.visibilityState === "visible") updateWakeLock(true);
+});
+/* 取得がユーザー操作待ちで失敗していた場合に備え、タップでも再試行する */
+document.addEventListener("pointerdown", function(){ updateWakeLock(true); }, true);
+window.addEventListener("pageshow", function(){ updateWakeLock(true); });
 
 function ancestorOriginList(){
   var list = [];
@@ -790,6 +859,7 @@ function syncWindow(w){
   var isVideo = (w.kind === "yt-video" && !w.live) || w.kind === "twitch-video";
   w.posterHint.textContent = (isYT(w) ? "YouTube" : "Twitch") +
     (isVideo ? "動画" : "ライブ") + "を再生" + (isMain ? "（音声あり）" : "（ミュート）");
+  updateWakeLock(); // 再生開始・停止に合わせて画面消灯防止を付け外しする
 }
 function renderCount(){
   document.getElementById("countLabel").textContent =
@@ -828,6 +898,7 @@ function syncLayout(){
     syncWindow(w);
     if (isNew) startPlayback(w); // 新規窓は自動再生（URL追加・引き継ぎとも）
   });
+  updateWakeLock(); // 窓ゼロになった場合の解除もここで拾う
 }
 
 function addWindow(kind, ref, label, color, live){
@@ -947,7 +1018,8 @@ window.addEventListener("hashchange", function(){
     "ancestorOrigins：<b></b><br>" +
     "referrerのホスト名：<b></b><br>Twitch parent：<b></b><br>" +
     "窓指定（?w= / #w=）：<b></b><br>YouTube埋め込み：<b></b><br>" +
-    "自動再生：<b></b><br>ミュート切替：<b></b>";
+    "自動再生：<b></b><br>ミュート切替：<b></b><br>" +
+    "画面ロック防止（Wake Lock）：<b id=\"wakeLockDiag\"></b>";
   var vals = [location.origin || "(空)", location.protocol,
     location.hostname || "(空)",
     (location.host || "(空)") + location.pathname,
@@ -961,7 +1033,8 @@ window.addEventListener("hashchange", function(){
     "www.youtube.com/embed/…（origin=" + (location.origin || "(なし)") +
       " / controls=1 / cc_load_policy=0 / referrerpolicy=strict-origin-when-cross-origin）",
     "窓を開くとミュートで自動再生開始（playsinline）。メインは準備完了・再生開始後に音声解除を試み（未準備なら再試行）、駄目なら「音声を有効にする」ボタンで有効化。字幕は初期オフ",
-    "プレイヤーAPI（YouTube postMessage / Twitch公式JS API）。メイン入替・レイアウト切替でiframeは再読み込みしません"];
+    "プレイヤーAPI（YouTube postMessage / Twitch公式JS API）。メイン入替・レイアウト切替でiframeは再読み込みしません",
+    wakeLockStatusText()];
   var bs = document.getElementById("diag").querySelectorAll("b");
   vals.forEach(function(v,i){ bs[i].textContent = v; });
 })();
