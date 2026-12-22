@@ -130,6 +130,7 @@
     <span class="note" style="margin:0" id="countLabel"></span>
     <span class="spacer"></span>
     <button class="btn" id="clearAll">窓を全部閉じる</button>
+    <button class="btn" id="openBrave">Braveで開く</button>
   </div>
 
   <div id="stage" class="layout-main"></div>
@@ -148,22 +149,6 @@
   </div>
   <div id="urlError" role="alert"></div>
 
-  <p class="note" style="margin-top:18px">
-    広告について：公式プレイヤーを使うため、YouTube／Twitchの広告が表示される場合があります。
-    自動スキップは行いません。スキップできる広告は、一定時間後にプレイヤー右下に出る
-    スキップボタンで飛ばしてください（スキップ不可の広告や、ボタンが出るまでの待ちは
-    公式プレイヤーの仕様です）。動画画面自体をタップすると公式プレイヤーの仕様で
-    再生／一時停止が切り替わるため、音声はメイン窓バーの「音声を有効にする」ボタンで
-    有効化してください。字幕は初期オフにしています（プレイヤー設定で変更できます）。<br>
-    Twitchは小さな副窓だと表示が制限される場合があります。その場合はメイン窓に切り替えてみてください。<br>
-    再生中は画面が自動で消灯・ロックしないようにしています（対応ブラウザのみ。
-    窓を全部閉じるか停止すると通常どおり消灯します）。
-  </p>
-
-  <details>
-    <summary>再生できない場合（診断情報）</summary>
-    <div class="diag" id="diag"></div>
-  </details>
 </div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
@@ -1011,50 +996,56 @@ document.getElementById("clearAll").addEventListener("click", function(){
   state.windows = []; state.mainId = null; syncLayout();
 });
 
+/* 現在の窓構成のままBraveで開き直す（広告回避用）。
+   アドレスをコピーしたうえで brave://open-url?url=… へ遷移する。 */
+function currentMultiviewUrl(){
+  var base = location.hostname
+    ? location.origin + location.pathname
+    : "https://clowncat001.github.io/multiview/";
+  var specs = [];
+  for (var i = 0; i < state.windows.length; i++){
+    var w = state.windows[i];
+    var member = findMember(w.label);
+    var key = member ? ":" + member.key : "";
+    if (w.kind === "yt-video") specs.push("yt:" + w.ref + key);
+    else if (w.kind === "twitch") specs.push("tw:" + w.ref + key);
+    else return location.href; // #w= で表せない窓がある場合は今のアドレスのまま
+  }
+  if (!specs.length) return base;
+  var mainIdx = 0;
+  state.windows.forEach(function(w, i){ if (w.id === state.mainId) mainIdx = i; });
+  return base + "#w=" + specs.join(",") + "&main=" + mainIdx +
+    (state.layout === "grid" ? "&layout=grid" : "");
+}
+document.getElementById("openBrave").addEventListener("click", function(){
+  var url = currentMultiviewUrl();
+  var open = function(){
+    location.href = "brave://open-url?url=" + encodeURIComponent(url);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(open, open);
+  } else {
+    try{
+      var ta = document.createElement("textarea");
+      ta.value = url; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+    }catch(e){}
+    open();
+  }
+});
+
 syncLayout();         // 窓ゼロの状態で開始
 applyQueryWindows();  // ?w= / #w= の引き継ぎ指定がある場合のみ窓を表示
 window.addEventListener("hashchange", function(){
   applyQueryWindows();
 });
 
-/* 環境チェック＋診断情報 */
+/* アプリ内（blob:）で開かれた場合の警告 */
 (function(){
   var inBlob = location.protocol === "blob:" || !location.hostname;
   if (inBlob) document.getElementById("blobWarn").classList.add("show");
-
-  var framed = false;
-  try{ framed = window.top !== window.self; }catch(e){ framed = true; }
-  var refHost = "(なし)";
-  try{ if (document.referrer) refHost = new URL(document.referrer).hostname; }catch(e){}
-  var ancestors = ancestorOriginList();
-  document.getElementById("diag").innerHTML =
-    "location.origin：<b></b><br>protocol：<b></b><br>hostname：<b></b><br>" +
-    "location.href（ホスト＋パス）：<b></b><br>search：<b></b><br>hash：<b></b><br>" +
-    "トップレベル表示（window.top===window.self）：<b></b><br>" +
-    "ancestorOrigins：<b></b><br>" +
-    "referrerのホスト名：<b></b><br>Twitch parent：<b></b><br>" +
-    "窓指定（?w= / #w=）：<b></b><br>YouTube埋め込み：<b></b><br>" +
-    "自動再生：<b></b><br>ミュート切替：<b></b><br>" +
-    "画面ロック防止（Wake Lock）：<b id=\"wakeLockDiag\"></b>";
-  var vals = [location.origin || "(空)", location.protocol,
-    location.hostname || "(空)",
-    (location.host || "(空)") + location.pathname,
-    location.search || "(なし)",
-    location.hash || "(なし)",
-    framed ? "いいえ（ラッパー内）" : "はい",
-    ancestors.length ? ancestors.join(", ") : "(なし)",
-    refHost, twitchParents().join(", "),
-    queryWindowCount === null ? "(なし)"
-      : queryWindowSource + " " + queryWindowCount + "件",
-    "www.youtube.com/embed/…（origin=" + (location.origin || "(なし)") +
-      " / controls=1 / cc_load_policy=0 / referrerpolicy=strict-origin-when-cross-origin）",
-    "窓を開くとミュートで自動再生開始（playsinline）。メインは準備完了・再生開始後に音声解除を試み（未準備なら再試行）、駄目なら「音声を有効にする」ボタンで有効化。字幕は初期オフ",
-    "プレイヤーAPI（YouTube postMessage / Twitch公式JS API）。メイン入替・レイアウト切替でiframeは再読み込みしません",
-    wakeLockStatusText()];
-  var bs = document.getElementById("diag").querySelectorAll("b");
-  vals.forEach(function(v,i){ bs[i].textContent = v; });
 })();
-
 </script>
 </body>
 </html>
