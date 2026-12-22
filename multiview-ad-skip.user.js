@@ -1,18 +1,20 @@
 // ==UserScript==
 // @name         Multiview Ad Skip (YouTube/Twitch embed)
 // @namespace    https://clowncat001.github.io/multiview/
-// @version      0.1.0
+// @version      0.2.0
 // @description  YouTube埋め込み広告の自動スキップ・ミュート・高速再生と、Twitch広告中のミュート・黒画面化。複数窓視聴用。
-// @match        *://www.youtube.com/embed/*
-// @match        *://www.youtube-nocookie.com/embed/*
-// @match        *://www.youtube.com/watch*
-// @match        *://m.youtube.com/watch*
-// @match        *://player.twitch.tv/*
-// @match        *://embed.twitch.tv/*
-// @match        *://www.twitch.tv/*
+// @match        https://www.youtube.com/embed/*
+// @match        https://www.youtube-nocookie.com/embed/*
+// @match        https://www.youtube.com/watch*
+// @match        https://m.youtube.com/watch*
+// @match        https://player.twitch.tv/*
+// @match        https://embed.twitch.tv/*
+// @match        https://www.twitch.tv/*
+// @match        https://clowncat001.github.io/multiview/*
 // @run-at       document-start
-// @inject-into  page
-// @grant        none
+// @inject-into  content
+// @updateURL    https://clowncat001.github.io/multiview/multiview-ad-skip.user.js
+// @downloadURL  https://clowncat001.github.io/multiview/multiview-ad-skip.user.js
 // ==/UserScript==
 
 (function () {
@@ -21,7 +23,8 @@
   var host = location.hostname;
   var isYouTube = /(^|\.)youtube(-nocookie)?\.com$/.test(host);
   var isTwitch = /(^|\.)twitch\.tv$/.test(host);
-  if (!isYouTube && !isTwitch) return;
+  var isMultiviewTop = host === 'clowncat001.github.io';
+  if (!isYouTube && !isTwitch && !isMultiviewTop) return;
 
   // --- 注入確認バッジ（数秒だけ表示） ---
   // 複数窓の各プレイヤー左下にこれが出れば、スクリプトが
@@ -30,18 +33,29 @@
     if (!document.body || document.getElementById('mv-adskip-badge')) return;
     var b = document.createElement('div');
     b.id = 'mv-adskip-badge';
-    b.textContent = 'ad-skip ON';
+    b.textContent = isMultiviewTop ? 'ad-skip v2: top' : 'ad-skip v2: player';
     b.style.cssText = [
-      'position:fixed', 'left:6px', 'bottom:6px', 'z-index:2147483647',
-      'background:rgba(0,0,0,.65)', 'color:#fff', 'font-size:11px',
-      'padding:2px 7px', 'border-radius:8px', 'pointer-events:none',
-      'font-family:sans-serif'
+      'position:fixed', 'left:8px', 'top:8px', 'z-index:2147483647',
+      'background:rgba(180,0,0,.85)', 'color:#fff', 'font-size:14px',
+      'font-weight:bold', 'padding:4px 9px', 'border-radius:8px',
+      'pointer-events:none', 'font-family:sans-serif'
     ].join(';');
     document.body.appendChild(b);
-    setTimeout(function () { b.remove(); }, 4000);
   }
-  if (document.body) showBadge();
-  else document.addEventListener('DOMContentLoaded', showBadge);
+  // プレイヤー側のDOM再構築で消されても、20秒間は出し直す。
+  var badgeUntil = Date.now() + 20000;
+  var badgeTimer = setInterval(function () {
+    if (Date.now() > badgeUntil) {
+      clearInterval(badgeTimer);
+      var b = document.getElementById('mv-adskip-badge');
+      if (b) b.remove();
+      return;
+    }
+    showBadge();
+  }, 500);
+  showBadge();
+  document.addEventListener('DOMContentLoaded', showBadge);
+  if (isMultiviewTop) return; // 複数窓の親ページでは注入確認だけ
 
   function visible(el) {
     if (!el) return false;
