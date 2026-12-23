@@ -19,7 +19,7 @@
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);
     font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;
-    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));}
+    padding-bottom:env(safe-area-inset-bottom,0px);}
   button,input,summary{min-height:2.25rem;font:inherit}
   button{cursor:pointer}
   .wrap{max-width:1440px;margin:0 auto;padding:12px 12px 28px}
@@ -114,27 +114,25 @@
     padding:10px 14px;margin-top:8px;line-height:1.9;word-break:break-all}
   .diag b{color:var(--text)}
 
-  /* ---- v2.0: 音量ドロワー（画面下部固定） ----
-     ドロワーはabsolute配置でレイアウト高さを持たない。閉じている間は
-     タブが画面最下部（アドレスバーのすぐ上）に付き、開くとドロワーが
-     下部からせり上がってタブはその上端（--volTabBottom）に付いてくる。 */
-  #volWrap{position:fixed;left:0;right:0;bottom:0;z-index:60;height:0;
-    pointer-events:none}
-  #volToggle{pointer-events:auto;position:absolute;left:50%;
-    transform:translateX(-50%);bottom:var(--volTabBottom,0px);
-    transition:bottom .25s ease;
-    border:1px solid var(--line);border-bottom:0;
-    background:var(--panel);color:var(--text);border-radius:12px 12px 0 0;
-    padding:4px 22px;font-size:14px;font-weight:700;
-    box-shadow:0 -2px 12px rgba(0,0,0,.25);touch-action:manipulation}
-  #volDrawer{pointer-events:auto;position:absolute;left:0;right:0;bottom:0;
-    width:100%;background:var(--panel);
-    border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(0,0,0,.35);
-    max-height:46dvh;overflow-y:auto;overscroll-behavior:contain;
-    padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));
-    transform:translateY(105%);visibility:hidden;
-    transition:transform .25s ease,visibility .25s}
-  #volWrap.open #volDrawer{transform:translateY(0);visibility:visible}
+  /* ---- v2.0: 音量ドロワー（PCのみ・URL入力欄の下） ----
+     iPhone実機では音が出る窓が同時に1つに制限され、2窓とも音を出すと
+     交互に止まってしまうため、タッチ主体（pointer:coarse = スマホ扱い）
+     では音量タブ自体を出さず、メイン枠だけ音が出る形にする。
+     PC（pointer:fine）ではURL入力欄の下にタブを置き、開くとその場所に
+     スライダーが展開される（画面下部固定ではない）。 */
+  #volWrap{display:none;margin-top:16px}
+  @media (pointer:fine){
+    #volWrap{display:block}
+  }
+  #volToggle{border:1px solid var(--line);
+    background:var(--panel);color:var(--text);border-radius:10px;
+    padding:4px 22px;font-size:14px;font-weight:700;touch-action:manipulation}
+  #volDrawer{display:none;margin-top:8px;background:var(--panel);
+    border:1px solid var(--line);border-radius:12px;
+    padding:10px 14px 12px}
+  #volWrap.open #volDrawer{display:block}
+  .pc-only{display:none}
+  @media (pointer:fine){ .pc-only{display:inline} .phone-only{display:none} }
   .vol-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
   .vol-head b{font-size:15px}
   .vol-head .note{margin:0;flex:1}
@@ -211,8 +209,7 @@
   <div id="stage" class="layout-main"></div>
   <div class="empty" id="emptyState">
     配信中一覧から選んで開くか、下のURL欄から窓を追加してください（最大6窓）。<br>
-    窓を開くと自動で再生が始まります。音声はメイン窓のみで、副窓はミュートです。
-    画面下部の「音量」ボタンから、全ての窓の音量をスライダーで調整できます。
+    窓を開くと自動で再生が始まります。<span class="phone-only">音声はメイン窓のみで、副窓はミュートです。</span><span class="pc-only">URL欄の下の「音量」ボタンから、全ての窓の音量をスライダーで調整できます。</span>
     音声が出ない場合は「音声を有効にする」ボタンを押してください。
   </div>
 
@@ -225,12 +222,9 @@
   </div>
   <div id="urlError" role="alert"></div>
 
-</div>
-
-
-<!-- v2.0: 音量ドロワー（画面下部固定・矢印で出し入れ） -->
+<!-- v2.0: 音量ドロワー（PCのみ表示・URL入力欄の下） -->
 <div id="volWrap">
-  <button id="volToggle" aria-expanded="false" aria-controls="volDrawer">音量 ▲</button>
+  <button id="volToggle" aria-expanded="false" aria-controls="volDrawer">音量 ▼</button>
   <div id="volDrawer" role="region" aria-label="窓ごとの音量調整">
     <div class="vol-head">
       <b>音量</b>
@@ -240,6 +234,10 @@
     <div id="volRows"></div>
   </div>
 </div>
+
+</div>
+
+
 
 <!-- v2.0: ハンバーガーメニュー（メンバーの最新過去配信） -->
 <button id="menuBtn" aria-label="過去配信メニューを開く" aria-expanded="false">☰</button>
@@ -292,6 +290,13 @@ var LS_KEY = "vspo-multiview-v1";
 var state = { windows: [], mainId: null, layout: "main" };
 var seq = 0;
 var audioUnlocked = false; // ユーザーが画面をタップしたら true（メイン音声を有効化できる）
+/* 音声モード判定: タッチ主体（pointer:coarse）ならスマホ扱い、そうでなければ
+   PC扱い。画面幅ではなく入力方式で分けることで、iPhone横向き（幅760px超）
+   でもスマホ扱いになる。スマホでは音が出る窓が同時に1つに制限されるため
+   メイン枠のみ音を出し、音量タブは出さない。PCでは全窓スライダーを使う。
+   回転・リサイズ・入力方式の変化は matchMedia の change で拾う。 */
+var coarsePointerMq = window.matchMedia ? window.matchMedia("(pointer:coarse)") : null;
+var phoneAudioMode = !!(coarsePointerMq && coarsePointerMq.matches);
 
 /* ---- 画面の自動ロック／消灯防止（Screen Wake Lock API） ----
    窓が1つでも再生中なら wake lock を保持し、窓ゼロ・全停止で解除する。
@@ -391,8 +396,14 @@ function twitchParentParams(){
   }).join("");
 }
 function isYT(w){ return w.kind.indexOf("yt") === 0; }
-/* v2.0: ミュートかどうかはメインかどうかではなく、その窓の音量スライダーで決まる */
-function desiredMuted(w){ return !(w.volume > 0); }
+/* v2.0: 実際にプレイヤーへ送る音量。PCではスライダー設定そのまま。
+   スマホではスライダー設定が残っていても副窓は常に0（ミュート）で、
+   メイン枠だけ固定音量で鳴らす（バージョン1と同じ挙動）。 */
+function effectiveVolume(w){
+  if (phoneAudioMode) return (w.id === state.mainId) ? 80 : 0;
+  return Math.max(0, Math.min(100, Math.round(w.volume || 0)));
+}
+function desiredMuted(w){ return !(effectiveVolume(w) > 0); }
 
 /* 初期srcは窓ごとに一度だけ決める。以後のミュート切替はプレイヤーAPIで行い、
    srcの書き換え（＝再読み込み）はしない。 */
@@ -576,7 +587,7 @@ function disableCaptions(w){
    タップ前はミュート再生のままにし、audioUnlocked後にスライダー設定が効く。 */
 function applyVolume(w, force){
   if (!w.playerStarted) return;
-  var vol = Math.max(0, Math.min(100, Math.round(w.volume || 0)));
+  var vol = effectiveVolume(w);
   var muted = vol <= 0;
   if (!muted && !audioUnlocked && !force) return;
   if (isYT(w)){
@@ -608,7 +619,7 @@ function setMuted(w, muted, force){
     }
     return;
   }
-  if (desiredMuted(w)) return; // スライダー0%の窓は解除しない
+  if (desiredMuted(w)) return; // 音量0の窓（スマホの副窓含む）は解除しない
   applyVolume(w, force);
 }
 function applyDesiredMute(w){ applyVolume(w); }
@@ -662,7 +673,7 @@ function resumePlayer(w){
    YouTube／Twitch共通で、再生開始・準備完了の各タイミングから呼ぶ。 */
 function scheduleAutoUnmute(w){
   if (!w || audioUnlocked || w.autoUnmuteTried || w.id !== state.mainId) return;
-  if (desiredMuted(w)) return; // 音量0%のメインは解除しない
+  if (desiredMuted(w)) return; // 音量0のメインは解除しない
   if (w.autoUnmuteTimer) return; // 既に予約済みなら二重に張らない
   var delay = (w.ready && w.playing) ? 900 : 600;
   w.autoUnmuteTimer = setTimeout(function(){
@@ -734,7 +745,8 @@ function recoverFromAutoUnmutePause(w){
    前回の試行から20秒以上空いていれば試行回数はリセットされる
    （安定して再生できていた後の単発の停止は改めて試せる）。
    ユーザーがスライダーや画面を操作したら予算をリセットして再試行可能に戻す。
-   ユーザーが意図して止めた窓（w.playing=false）は再開しない。 */
+   ユーザーが意図して止めた窓（w.playing=false）は再開しない。
+   スマホ扱いではメインのみ音ありでこの問題自体が起きないため無効化する。 */
 function isPausedNow(w){
   if (isYT(w)) return w.ytState === 2;
   if (w.twPlayer){
@@ -744,14 +756,15 @@ function isPausedNow(w){
 }
 function otherAudiblePlaying(w){
   return state.windows.some(function(x){
-    if (x === w || !x.playing || !(x.volume > 0) || !x.hasPlayed) return false;
+    if (x === w || !x.playing || !(effectiveVolume(x) > 0) || !x.hasPlayed) return false;
     if (isYT(x)) return x.ytState === 1;
     return !isPausedNow(x);
   });
 }
 function scheduleAutoResume(w){
+  if (phoneAudioMode) return;       // スマホはメインのみ音ありなので不要
   if (!w || !w.playing || !w.playerStarted || !w.ready) return;
-  if (!(w.volume > 0)) return;      // ミュート窓は止まらない想定
+  if (!(effectiveVolume(w) > 0)) return; // ミュート窓は止まらない想定
   /* 他に音ありで再生中の窓がある場合だけ対象にする。単独で止まった場合は
      プレイヤー内タップでの意図的な一時停止の可能性が高いため触らない。 */
   if (!otherAudiblePlaying(w)) return;
@@ -773,7 +786,7 @@ function scheduleAutoResume(w){
   w.resumeTimer = setTimeout(function(){
     w.resumeTimer = null;
     if (state.windows.indexOf(w) === -1) return;
-    if (!w.playing || !(w.volume > 0) || !isPausedNow(w)) return;
+    if (!w.playing || !(effectiveVolume(w) > 0) || !isPausedNow(w)) return;
     w.resumeTries++;
     w.lastResumeAt = Date.now();
     playPlayer(w);
@@ -791,9 +804,10 @@ function resetResumeBudget(w){
 }
 /* ユーザー操作を機に、止まってしまっている音あり窓の再開を改めて試す */
 function resumePausedAudibleWindows(){
+  if (phoneAudioMode) return; // スマホでは自動再開を使わない
   state.windows.forEach(function(w){
     resetResumeBudget(w);
-    if (w.playing && w.volume > 0 && isPausedNow(w)) scheduleAutoResume(w);
+    if (w.playing && effectiveVolume(w) > 0 && isPausedNow(w)) scheduleAutoResume(w);
   });
 }
 document.addEventListener("pointerdown", function(){
@@ -1066,7 +1080,7 @@ function syncWindow(w){
   w.el.style.order = isMain ? 0 : idx + 1;
   w.stopBtn.style.display = w.playing ? "" : "none";
   if (w.soundBtn) w.soundBtn.style.display =
-    (isMain && w.playing && !audioUnlocked && !w.confirmedUnmuted && w.volume > 0) ? "" : "none";
+    (isMain && w.playing && !audioUnlocked && !w.confirmedUnmuted && effectiveVolume(w) > 0) ? "" : "none";
   /* 再生中はポスターを完全に消し、クリックも受け付けない。
      プレイヤーの上にオーバーレイを重ねると広告のスキップボタンなど
      公式UIの操作を奪ってしまうため、音声有効化はバーのボタン式に限る。 */
@@ -1075,7 +1089,7 @@ function syncWindow(w){
   w.poster.style.visibility = w.playing ? "hidden" : "";
   var isVideo = (w.kind === "yt-video" && !w.live) || w.kind === "twitch-video";
   w.posterHint.textContent = (isYT(w) ? "YouTube" : "Twitch") +
-    (isVideo ? "動画" : "ライブ") + "を再生" + (w.volume > 0 ? "（音声あり）" : "（ミュート）");
+    (isVideo ? "動画" : "ライブ") + "を再生" + (effectiveVolume(w) > 0 ? "（音声あり）" : "（ミュート）");
   updateWakeLock(); // 再生開始・停止に合わせて画面消灯防止を付け外しする
 }
 function renderCount(){
@@ -1259,28 +1273,16 @@ document.getElementById("openBrave").addEventListener("click", function(){
 });
 
 
-/* ================= v2.0試作: 音量ドロワー =================
-   画面下部に固定し、矢印ボタンで出し入れする。position:fixedなので
-   ページをスワイプしてもドロワー自体は動かない。 */
+/* ================= v2.0試作: 音量ドロワー（PCのみ） =================
+   URL入力欄の下に置き、タブで開閉するとその場所にスライダーが展開される。
+   スマホ扱い（pointer:coarse）ではCSSで #volWrap 自体を表示しない。 */
 var volWrap = document.getElementById("volWrap");
 var volToggle = document.getElementById("volToggle");
 var volDrawer = document.getElementById("volDrawer");
 function setVolDrawer(open){
   volWrap.classList.toggle("open", open);
   volToggle.setAttribute("aria-expanded", open ? "true" : "false");
-  volToggle.textContent = open ? "音量 ▼" : "音量 ▲";
-  /* タブ位置: 閉時は画面最下部（0）、開時はドロワーの上端に付ける。
-     ドロワーはabsolute配置なので、閉じていてもタブを押し上げない。 */
-  volWrap.style.setProperty("--volTabBottom",
-    open ? volDrawer.offsetHeight + "px" : "0px");
-  /* 開いている間はページ末尾がドロワーに隠れないよう下余白を足す */
-  requestAnimationFrame(function(){
-    document.body.style.setProperty("--bottom-padding",
-      open ? (volDrawer.offsetHeight + volToggle.offsetHeight + 8) + "px" : "0px");
-    if (open){
-      volWrap.style.setProperty("--volTabBottom", volDrawer.offsetHeight + "px");
-    }
-  });
+  volToggle.textContent = open ? "音量 ▲" : "音量 ▼";
 }
 volToggle.addEventListener("click", function(){
   setVolDrawer(!volWrap.classList.contains("open"));
@@ -1294,7 +1296,7 @@ function renderVolumeDrawer(){
   rows.textContent = "";
   var enableBtn = document.getElementById("volEnable");
   if (enableBtn){
-    var anyAudible = state.windows.some(function(w){ return w.volume > 0; });
+    var anyAudible = state.windows.some(function(w){ return effectiveVolume(w) > 0; });
     enableBtn.style.display = (!audioUnlocked && anyAudible) ? "" : "none";
   }
   if (!state.windows.length){
@@ -1302,7 +1304,6 @@ function renderVolumeDrawer(){
     empty.className = "vol-empty";
     empty.textContent = "窓がありません。窓を開くとここに音量スライダーが出ます。";
     rows.appendChild(empty);
-    if (volWrap.classList.contains("open")) setVolDrawer(true);
     return;
   }
   state.windows.forEach(function(w){
@@ -1337,7 +1338,6 @@ function renderVolumeDrawer(){
     row.appendChild(slider); row.appendChild(pct);
     rows.appendChild(row);
   });
-  if (volWrap.classList.contains("open")) setVolDrawer(true); // 下余白を再計算
 }
 
 /* ================= v2.0試作: 過去配信メニュー =================
@@ -1483,6 +1483,32 @@ function renderPastDetail(member){
   });
 }
 
+/* 入力方式が変わったら（回転・リサイズ・タッチ/マウス切替など）
+   音声モードを切り替え、全窓の音量を新しいモードで送り直す。
+   スマホへ切り替わったらドロワーを閉じ、自動再開の予約も止める。 */
+function applyAudioMode(){
+  document.body.classList.toggle("phone-audio", phoneAudioMode);
+  document.body.classList.toggle("pc-audio", !phoneAudioMode);
+  if (phoneAudioMode) setVolDrawer(false);
+  state.windows.forEach(function(w){
+    if (w.resumeTimer){ clearTimeout(w.resumeTimer); w.resumeTimer = null; }
+    resetResumeBudget(w);
+    if (w.playing) applyDesiredMute(w);
+    syncWindow(w);
+  });
+  var main = state.windows.filter(function(w){ return w.id === state.mainId; })[0];
+  if (main && main.playing && !audioUnlocked) scheduleAutoUnmute(main);
+  renderVolumeDrawer();
+}
+if (coarsePointerMq){
+  var onPointerModeChange = function(e){
+    phoneAudioMode = !!e.matches;
+    applyAudioMode();
+  };
+  if (coarsePointerMq.addEventListener) coarsePointerMq.addEventListener("change", onPointerModeChange);
+  else if (coarsePointerMq.addListener) coarsePointerMq.addListener(onPointerModeChange);
+}
+applyAudioMode();     // 初期の音声モード（スマホ/PC）を反映
 syncLayout();         // 窓ゼロの状態で開始
 applyQueryWindows();  // ?w= / #w= の引き継ぎ指定がある場合のみ窓を表示
 window.addEventListener("hashchange", function(){
