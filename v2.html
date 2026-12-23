@@ -114,14 +114,21 @@
     padding:10px 14px;margin-top:8px;line-height:1.9;word-break:break-all}
   .diag b{color:var(--text)}
 
-  /* ---- v2.0: 音量ドロワー（画面下部固定） ---- */
-  #volWrap{position:fixed;left:0;right:0;bottom:0;z-index:60;
-    display:flex;flex-direction:column;align-items:center;pointer-events:none}
-  #volToggle{pointer-events:auto;border:1px solid var(--line);border-bottom:0;
+  /* ---- v2.0: 音量ドロワー（画面下部固定） ----
+     ドロワーはabsolute配置でレイアウト高さを持たない。閉じている間は
+     タブが画面最下部（アドレスバーのすぐ上）に付き、開くとドロワーが
+     下部からせり上がってタブはその上端（--volTabBottom）に付いてくる。 */
+  #volWrap{position:fixed;left:0;right:0;bottom:0;z-index:60;height:0;
+    pointer-events:none}
+  #volToggle{pointer-events:auto;position:absolute;left:50%;
+    transform:translateX(-50%);bottom:var(--volTabBottom,0px);
+    transition:bottom .25s ease;
+    border:1px solid var(--line);border-bottom:0;
     background:var(--panel);color:var(--text);border-radius:12px 12px 0 0;
     padding:4px 22px;font-size:14px;font-weight:700;
     box-shadow:0 -2px 12px rgba(0,0,0,.25);touch-action:manipulation}
-  #volDrawer{pointer-events:auto;width:100%;background:var(--panel);
+  #volDrawer{pointer-events:auto;position:absolute;left:0;right:0;bottom:0;
+    width:100%;background:var(--panel);
     border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(0,0,0,.35);
     max-height:46dvh;overflow-y:auto;overscroll-behavior:contain;
     padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));
@@ -425,6 +432,8 @@ function makeWindow(kind, ref, label, color, live){
     ytMuted:null, ytState:null, confirmedUnmuted:false,
     autoUnmuteTried:false, autoUnmuteAt:0, autoUnmuteFailed:false,
     autoUnmuteTimer:null, autoUnmuteRetries:0, captionsOffAttempts:0,
+    hasPlayed:false, resumeTries:0, resumeTimer:null,
+    resumeCooldownUntil:0, lastResumeAt:0,
     iframe:null, twPlayer:null, playerStarted:false};
 }
 function validSpec(kind, ref){
@@ -716,6 +725,81 @@ function recoverFromAutoUnmutePause(w){
   playPlayer(w);
   syncWindow(w);
 }
+/* ---- v2.0: 予期しない一時停止からの自動再開 ----
+   iOS WebKitでは音が出るメディアが同時に1つに制限されることがあり、
+   2窓とも音量>0だと片方が勝手に一時停止になる場合がある。
+   再生中であるべき窓（w.playing）が止まったら play を送り直して復帰を
+   試みる。ただし2窓が交互に止まり続けるピンポンを避けるため、
+   試行は最大4回までで、駄目なら30秒クールダウンする。
+   前回の試行から20秒以上空いていれば試行回数はリセットされる
+   （安定して再生できていた後の単発の停止は改めて試せる）。
+   ユーザーがスライダーや画面を操作したら予算をリセットして再試行可能に戻す。
+   ユーザーが意図して止めた窓（w.playing=false）は再開しない。 */
+function isPausedNow(w){
+  if (isYT(w)) return w.ytState === 2;
+  if (w.twPlayer){
+    try{ return !!w.twPlayer.isPaused(); }catch(e){ return false; }
+  }
+  return false; // Twitch素iframeは状態が取れないため対象外
+}
+function otherAudiblePlaying(w){
+  return state.windows.some(function(x){
+    if (x === w || !x.playing || !(x.volume > 0) || !x.hasPlayed) return false;
+    if (isYT(x)) return x.ytState === 1;
+    return !isPausedNow(x);
+  });
+}
+function scheduleAutoResume(w){
+  if (!w || !w.playing || !w.playerStarted || !w.ready) return;
+  if (!(w.volume > 0)) return;      // ミュート窓は止まらない想定
+  /* 他に音ありで再生中の窓がある場合だけ対象にする。単独で止まった場合は
+     プレイヤー内タップでの意図的な一時停止の可能性が高いため触らない。 */
+  if (!otherAudiblePlaying(w)) return;
+  if (!audioUnlocked) return;       // タップ前は自動再生ポリシーと戦わない
+  if (!w.hasPlayed) return;         // 一度も再生できていない窓は対象外
+  if (w.resumeTimer) return;
+  var now = Date.now();
+  if (now < w.resumeCooldownUntil) return;
+  if (now - w.lastResumeAt > 20000) w.resumeTries = 0;
+  if (w.resumeTries >= 4){
+    w.resumeCooldownUntil = now + 30000;
+    w.resumeTries = 0;
+    w.resumeTimer = setTimeout(function(){
+      w.resumeTimer = null;
+      if (isPausedNow(w)) scheduleAutoResume(w);
+    }, 30500);
+    return;
+  }
+  w.resumeTimer = setTimeout(function(){
+    w.resumeTimer = null;
+    if (state.windows.indexOf(w) === -1) return;
+    if (!w.playing || !(w.volume > 0) || !isPausedNow(w)) return;
+    w.resumeTries++;
+    w.lastResumeAt = Date.now();
+    playPlayer(w);
+    applyVolume(w);
+    /* 復帰できたか少し待って確認し、まだ止まっていれば次の試行へ */
+    w.resumeTimer = setTimeout(function(){
+      w.resumeTimer = null;
+      if (isPausedNow(w)) scheduleAutoResume(w);
+    }, 1800);
+  }, 800);
+}
+function resetResumeBudget(w){
+  w.resumeTries = 0;
+  w.resumeCooldownUntil = 0;
+}
+/* ユーザー操作を機に、止まってしまっている音あり窓の再開を改めて試す */
+function resumePausedAudibleWindows(){
+  state.windows.forEach(function(w){
+    resetResumeBudget(w);
+    if (w.playing && w.volume > 0 && isPausedNow(w)) scheduleAutoResume(w);
+  });
+}
+document.addEventListener("pointerdown", function(){
+  if (audioUnlocked) resumePausedAudibleWindows();
+}, true);
+
 /* プレイヤー準備完了時：その時点の希望状態（再生/停止・ミュート）を反映する */
 function onPlayerReady(w){
   if (w.ready) return;
@@ -761,7 +845,10 @@ window.addEventListener("message", function(e){
   } else if (typeof info === "number" && data.event === "onStateChange"){
     w.ytState = info;
   }
-  if (w.ytState === 2) recoverFromAutoUnmutePause(w);
+  if (w.ytState === 2){
+    recoverFromAutoUnmutePause(w);
+    scheduleAutoResume(w); // 音あり2窓で片方が止められた場合の復帰試行
+  }
   if (data.event === "onReady" || data.event === "infoDelivery" ||
       data.event === "onStateChange"){
     onPlayerReady(w);
@@ -770,6 +857,7 @@ window.addEventListener("message", function(e){
      予約する。準備完了より再生開始が遅れた場合や、再試行上限に達した
      後で再生が始まった場合でも、ここから試行できる。 */
   if (w.ytState === 1 && prevYtState !== 1){
+    w.hasPlayed = true;
     // 字幕モジュールが遅れて読み込まれた場合の2回目（少し待ってから）
     setTimeout(function(){ disableCaptions(w); }, 1200);
     if (!w.autoUnmuteTried){
@@ -839,10 +927,12 @@ function ensurePlayer(w, screen){
         onPlayerReady(w);
       });
       w.twPlayer.addEventListener(TP.PLAY || "play", function(){
+        w.hasPlayed = true;
         if (w.playing) scheduleAutoUnmute(w);
       });
       w.twPlayer.addEventListener(TP.PAUSE || "pause", function(){
         recoverFromAutoUnmutePause(w);
+        scheduleAutoResume(w);
       });
       w.twPlayer.addEventListener(TP.PLAYBACK_BLOCKED || "playback_blocked", function(){
         // 自動再生が止められたらポスターに戻し、タップで再生できるようにする
@@ -1179,10 +1269,17 @@ function setVolDrawer(open){
   volWrap.classList.toggle("open", open);
   volToggle.setAttribute("aria-expanded", open ? "true" : "false");
   volToggle.textContent = open ? "音量 ▼" : "音量 ▲";
+  /* タブ位置: 閉時は画面最下部（0）、開時はドロワーの上端に付ける。
+     ドロワーはabsolute配置なので、閉じていてもタブを押し上げない。 */
+  volWrap.style.setProperty("--volTabBottom",
+    open ? volDrawer.offsetHeight + "px" : "0px");
   /* 開いている間はページ末尾がドロワーに隠れないよう下余白を足す */
   requestAnimationFrame(function(){
     document.body.style.setProperty("--bottom-padding",
       open ? (volDrawer.offsetHeight + volToggle.offsetHeight + 8) + "px" : "0px");
+    if (open){
+      volWrap.style.setProperty("--volTabBottom", volDrawer.offsetHeight + "px");
+    }
   });
 }
 volToggle.addEventListener("click", function(){
@@ -1205,6 +1302,7 @@ function renderVolumeDrawer(){
     empty.className = "vol-empty";
     empty.textContent = "窓がありません。窓を開くとここに音量スライダーが出ます。";
     rows.appendChild(empty);
+    if (volWrap.classList.contains("open")) setVolDrawer(true);
     return;
   }
   state.windows.forEach(function(w){
@@ -1233,6 +1331,8 @@ function renderVolumeDrawer(){
       if (!audioUnlocked) unlockAudio();
       applyVolume(w);
       syncWindow(w);
+      /* 音量を上げたことで止まっていた窓があれば再開も試す（予算リセット込み） */
+      resumePausedAudibleWindows();
     });
     row.appendChild(slider); row.appendChild(pct);
     rows.appendChild(row);
