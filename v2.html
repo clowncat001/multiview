@@ -1,0 +1,1399 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<link rel="icon" href="data:," />
+<title>ぶいすぽっ！複数窓視聴ブラウザ版 v2.0試作</title>
+<style>
+  :root{
+    --bg:#101116; --panel:#1a1b23; --panel2:#22232f; --line:#333544;
+    --text:#f2f2f7; --sub:#a7a9ba; --accent:#ff5c7a; --accent2:#9146ff;
+    --yt:#ff0033; --ok:#3ddc84; --warn-bg:#3a2c12; --warn:#ffd166;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#f4f4f8; --panel:#ffffff; --panel2:#ececf3; --line:#d8d8e4;
+      --text:#191a22; --sub:#5d5f72; --warn-bg:#fff3d6; --warn:#8a6100; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));}
+  button,input,summary{min-height:2.25rem;font:inherit}
+  button{cursor:pointer}
+  .wrap{max-width:1440px;margin:0 auto;padding:12px 12px 28px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+  .toolbar .spacer{flex:1}
+  .seg{display:flex;background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .seg button{border:0;background:transparent;color:var(--sub);padding:6px 14px;font-size:14px}
+  .seg button[aria-pressed="true"]{background:var(--accent);color:#fff;font-weight:700}
+  .btn{border:1px solid var(--line);background:var(--panel);color:var(--text);
+    border-radius:10px;padding:6px 14px;font-size:14px}
+  .btn:active{transform:scale(.98)}
+  .warn{display:none;background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn);
+    border-radius:12px;padding:10px 14px;font-size:14px;line-height:1.6;margin-bottom:12px}
+  .warn.show{display:block}
+  /* ---- windows ----
+     窓のDOM（iframe含む）は一度作ったら付け替えない。
+     表示順・大きさは order とグリッド配置のクラス切替だけで変える。 */
+  #stage{display:grid;gap:10px}
+  #stage.layout-main{grid-template-columns:1fr}
+  #stage.layout-grid{grid-template-columns:1fr}
+  @media (min-width:760px){
+    #stage.layout-main{grid-template-columns:2fr 1fr}
+    #stage.layout-main.count-1{grid-template-columns:1fr}
+    #stage.layout-main .win.main{grid-row:span 3}
+    #stage.layout-grid{grid-template-columns:repeat(2,1fr)}
+    #stage.layout-grid.count-1{grid-template-columns:1fr}
+    #stage.layout-grid.count-5,#stage.layout-grid.count-6{grid-template-columns:repeat(3,1fr)}
+  }
+  @media (max-width:759px){
+    #stage.layout-main{grid-template-columns:1fr 1fr}
+    #stage.layout-main .win.main{grid-column:1/-1}
+    #stage.layout-grid{grid-template-columns:1fr 1fr}
+    #stage.layout-grid.count-1,#stage.layout-grid.count-2{grid-template-columns:1fr}
+    /* スマホ幅の副窓は「メインにする」と「×」だけ。
+       停止ボタンの表示はインラインstyleで切り替えているため !important が必要 */
+    .win:not(.main) .bar .stop{display:none !important}
+  }
+  /* 横向きスマホ（幅760px超になる）でも副窓の停止は出さない */
+  @media (pointer:coarse) and (max-height:520px){
+    .win:not(.main) .bar .stop{display:none !important}
+  }
+  /* 「外部で開く」はメイン窓だけ。副窓では画面幅によらず出さない
+     （メインに切り替えればその窓に表示される） */
+  .win:not(.main) .bar .ext{display:none !important}
+  /* 「音声を有効にする」もメイン窓だけ（自動再生で音声が止められた場合の導線） */
+  .win:not(.main) .bar .sound{display:none !important}
+  .win .bar button.sound{border-color:var(--accent);color:var(--accent);font-weight:700}
+  .win{background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;
+    display:flex;flex-direction:column}
+  .win.main{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .win .bar{display:flex;align-items:center;gap:6px;background:var(--panel);
+    padding:5px 8px;font-size:13px;flex-wrap:wrap}
+  .win .bar>*{white-space:nowrap}
+  .win .dot{width:9px;height:9px;border-radius:50%;flex:none;border:1px solid var(--line)}
+  .win .name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .win .plat{font-size:11px;color:#fff;border-radius:5px;padding:1px 6px;flex:none}
+  .plat.yt{background:var(--yt)} .plat.tw{background:var(--accent2)}
+  .win .bar .spacer{flex:1}
+  .win .bar button,.win .bar a{border:1px solid var(--line);background:var(--panel2);
+    color:var(--text);border-radius:8px;padding:2px 9px;font-size:12px;text-decoration:none;
+    min-height:2rem;display:inline-flex;align-items:center}
+  .win.main .bar .make-main{display:none}
+  .win .main-tag{color:var(--sub);font-size:12px;display:none}
+  .win.main .main-tag{display:inline}
+  .screen{position:relative;aspect-ratio:16/9;background:#000}
+  .screen iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  .player-host{position:absolute;inset:0}
+  .player-host iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  .poster{position:absolute;inset:0;width:100%;height:100%;border:0;color:#fff;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+    background:linear-gradient(160deg,#26273a,#12121c);padding:10px;text-align:center;z-index:1}
+  .poster.has-thumb{background-size:cover;background-position:center}
+  .poster.has-thumb .pname,.poster.has-thumb .hint{text-shadow:0 1px 6px rgba(0,0,0,.9)}
+  .poster .pname{font-size:clamp(15px,2.4vw,24px);font-weight:800}
+  .poster .play{width:58px;height:58px;border-radius:50%;background:rgba(255,92,122,.92);
+    display:flex;align-items:center;justify-content:center;font-size:24px;padding-left:4px}
+  .poster .hint{font-size:12px;color:#c9cad8;line-height:1.5}
+  .empty{border:1.5px dashed var(--line);border-radius:14px;padding:34px 18px;text-align:center;
+    color:var(--sub);line-height:1.8;font-size:15px}
+  h2{font-size:16px;margin:22px 0 4px}
+  .note{color:var(--sub);font-size:13px;line-height:1.7;margin:4px 0 10px}
+  /* ---- url add ---- */
+  .urlrow{display:flex;gap:8px;flex-wrap:wrap}
+  .urlrow input{flex:1;min-width:220px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;color:var(--text);padding:6px 12px}
+  .urlrow button{background:var(--accent);border:0;color:#fff;font-weight:700;
+    border-radius:10px;padding:6px 18px}
+  #urlError{color:var(--accent);font-size:13px;min-height:1.2em;margin-top:4px}
+  details{margin-top:26px;color:var(--sub);font-size:13px}
+  summary{cursor:pointer;display:flex;align-items:center}
+  .diag{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    padding:10px 14px;margin-top:8px;line-height:1.9;word-break:break-all}
+  .diag b{color:var(--text)}
+
+  /* ---- v2.0: 音量ドロワー（画面下部固定） ---- */
+  #volWrap{position:fixed;left:0;right:0;bottom:0;z-index:60;
+    display:flex;flex-direction:column;align-items:center;pointer-events:none}
+  #volToggle{pointer-events:auto;border:1px solid var(--line);border-bottom:0;
+    background:var(--panel);color:var(--text);border-radius:12px 12px 0 0;
+    padding:4px 22px;font-size:14px;font-weight:700;
+    box-shadow:0 -2px 12px rgba(0,0,0,.25);touch-action:manipulation}
+  #volDrawer{pointer-events:auto;width:100%;background:var(--panel);
+    border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(0,0,0,.35);
+    max-height:46dvh;overflow-y:auto;overscroll-behavior:contain;
+    padding:10px 14px calc(12px + env(safe-area-inset-bottom,0px));
+    transform:translateY(105%);visibility:hidden;
+    transition:transform .25s ease,visibility .25s}
+  #volWrap.open #volDrawer{transform:translateY(0);visibility:visible}
+  .vol-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+  .vol-head b{font-size:15px}
+  .vol-head .note{margin:0;flex:1}
+  #volEnable{border:1px solid var(--accent);background:transparent;color:var(--accent);
+    font-weight:700;border-radius:10px;padding:4px 14px;font-size:13px}
+  .vol-row{display:flex;align-items:center;gap:10px;padding:7px 0;
+    border-top:1px solid var(--line)}
+  .vol-row .dot{width:10px;height:10px;border-radius:50%;flex:none;border:1px solid var(--line)}
+  .vol-row .vname{font-weight:700;font-size:14px;min-width:7.5em;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis}
+  .vol-row .vmain{color:var(--accent);font-size:11px;font-weight:700;flex:none}
+  .vol-row input[type=range]{flex:1;min-width:80px;height:2.25rem;margin:0;
+    accent-color:var(--accent);touch-action:none}
+  .vol-row .vpct{font-size:13px;color:var(--sub);min-width:3.2em;text-align:right;
+    font-variant-numeric:tabular-nums}
+  .vol-empty{color:var(--sub);font-size:14px;padding:10px 0}
+  .toolbar{padding-right:52px} /* 右上の☰と重ならないように */
+  /* ---- v2.0: ハンバーガーメニュー（過去配信） ---- */
+  #menuBtn{position:fixed;top:calc(10px + env(safe-area-inset-top,0px));right:12px;z-index:70;
+    width:2.75rem;height:2.75rem;border-radius:12px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);font-size:20px;line-height:1;
+    box-shadow:0 2px 12px rgba(0,0,0,.25);touch-action:manipulation}
+  #menuBackdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:71;
+    opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s}
+  #menuBackdrop.open{opacity:1;visibility:visible}
+  #menuPanel{position:fixed;top:0;right:0;z-index:72;height:100dvh;
+    width:min(360px,92vw);background:var(--panel);border-left:1px solid var(--line);
+    box-shadow:-6px 0 24px rgba(0,0,0,.35);overflow-y:auto;overscroll-behavior:contain;
+    padding:calc(14px + env(safe-area-inset-top,0px)) 16px
+      calc(16px + env(safe-area-inset-bottom,0px));
+    transform:translateX(105%);visibility:hidden;
+    transition:transform .25s ease,visibility .25s}
+  #menuPanel.open{transform:translateX(0);visibility:visible}
+  .menu-head{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+  .menu-head b{font-size:16px;flex:1}
+  .menu-close{border:1px solid var(--line);background:var(--panel2);color:var(--text);
+    border-radius:10px;width:2.5rem;font-size:16px}
+  .member-btn{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+    border:0;border-top:1px solid var(--line);background:transparent;color:var(--text);
+    padding:10px 4px;font-size:15px;font-weight:700}
+  .member-btn .dot{width:10px;height:10px;border-radius:50%;flex:none;border:1px solid var(--line)}
+  .member-btn .arrow{margin-left:auto;color:var(--sub)}
+  .past-item{border-top:1px solid var(--line);padding:10px 0}
+  .past-title{font-size:14px;line-height:1.5;font-weight:700}
+  .past-date{font-size:12px;color:var(--sub);margin:2px 0 8px}
+  .past-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .past-actions button{border:1px solid var(--line);background:var(--panel2);
+    color:var(--text);border-radius:10px;padding:4px 14px;font-size:13px}
+  .past-actions button.add{background:var(--accent);border-color:var(--accent);
+    color:#fff;font-weight:700}
+  #menuMsg{color:var(--sub);font-size:13px;line-height:1.7;min-height:1.2em;margin-top:8px}
+  .menu-back{border:1px solid var(--line);background:var(--panel2);color:var(--text);
+    border-radius:10px;padding:4px 14px;font-size:13px;margin-bottom:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="warn" id="blobWarn">
+    ⚠️ いまアプリ内（blob:）で開いているため、YouTube／Twitchの埋め込み再生がブロックされる可能性があります。
+    このページの<strong>公開リンクをコピーして、SafariやChromeなどのブラウザで直接開く</strong>と再生できます。
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="レイアウト">
+      <button id="layoutMain" aria-pressed="true">メイン＋副窓</button>
+      <button id="layoutGrid" aria-pressed="false">グリッド</button>
+    </div>
+    <span class="note" style="margin:0" id="countLabel"></span>
+    <span class="spacer"></span>
+    <button class="btn" id="clearAll">窓を全部閉じる</button>
+    <button class="btn" id="openBrave">Braveで開く</button>
+  </div>
+
+  <div id="stage" class="layout-main"></div>
+  <div class="empty" id="emptyState">
+    配信中一覧から選んで開くか、下のURL欄から窓を追加してください（最大6窓）。<br>
+    窓を開くと自動で再生が始まります。音声はメイン窓のみで、副窓はミュートです。
+    画面下部の「音量」ボタンから、全ての窓の音量をスライダーで調整できます。
+    音声が出ない場合は「音声を有効にする」ボタンを押してください。
+  </div>
+
+  <h2>URLから窓を追加</h2>
+  <p class="note">YouTubeの動画・ライブURL（watch?v=… や live/…）、TwitchのチャンネルURLを貼り付けられます。
+    YouTubeのチャンネルURLだけでは再生できないため、配信ページのURLを貼ってください。</p>
+  <div class="urlrow">
+    <input id="urlInput" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=… / https://www.twitch.tv/…" aria-label="追加するURL">
+    <button id="urlAdd">追加</button>
+  </div>
+  <div id="urlError" role="alert"></div>
+
+</div>
+
+
+<!-- v2.0: 音量ドロワー（画面下部固定・矢印で出し入れ） -->
+<div id="volWrap">
+  <button id="volToggle" aria-expanded="false" aria-controls="volDrawer">音量 ▲</button>
+  <div id="volDrawer" role="region" aria-label="窓ごとの音量調整">
+    <div class="vol-head">
+      <b>音量</b>
+      <span class="note">スライダーを上げた窓から音が出ます（0%でミュート）</span>
+      <button id="volEnable" style="display:none">音声を有効にする</button>
+    </div>
+    <div id="volRows"></div>
+  </div>
+</div>
+
+<!-- v2.0: ハンバーガーメニュー（メンバーの最新過去配信） -->
+<button id="menuBtn" aria-label="過去配信メニューを開く" aria-expanded="false">☰</button>
+<div id="menuBackdrop"></div>
+<aside id="menuPanel" aria-label="過去配信メニュー">
+  <div class="menu-head">
+    <b id="menuTitle">過去配信</b>
+    <button class="menu-close" id="menuClose" aria-label="メニューを閉じる">✕</button>
+  </div>
+  <p class="note" id="menuNote">メンバーを選ぶと、最新の過去配信（YouTube）が出ます。
+    リンクをコピーして下のURL欄に貼るか、そのまま窓に追加できます。</p>
+  <div id="menuBody"></div>
+  <div id="menuMsg" role="status"></div>
+</aside>
+
+<script src="https://player.twitch.tv/js/embed/v1.js"></script>
+<script>
+"use strict";
+/* メンバー名・色の解決用データ（#w= の memberKey 表示用）。
+   一覧UIは廃止したため、ここから窓を開くことはない。 */
+var MEMBERS = [
+  {name:"花芽すみれ", key:"sumire", alias:"kagasumire", yt:"UCyLGcqYs7RsBb3L0SJfzGYA", tw:"kagasumire", color:"#BECCFF"},
+  {name:"花芽なずな", key:"nazuna", alias:"kaganazuna", yt:"UCiMG6VdScBabPhJ1ZtaVmbw", tw:"nazunakaga", color:"#FABEDC"},
+  {name:"小雀とと", key:"toto", alias:"kogaratoto", yt:"UCgTzsBI0DIRopMylJEDqnog", tw:null, color:"#FFF33F"},
+  {name:"一ノ瀬うるは", key:"uruha", alias:"ichinoseuruha", yt:"UC5LyYg6cCA4yHEYvtUsir3g", tw:"uruhaichinose", color:"#4182FA"},
+  {name:"胡桃のあ", key:"noah", alias:"kuruminoah", yt:"UCIcAj6WkJ8vZ7DeJVgmeqKw", tw:"963noah", color:"#B297D7"},
+  {name:"兎咲ミミ", key:"mimi", alias:"tosakimimi", yt:"UCnvVG9RbOW3J6Ifqo-zKLiw", tw:null, color:"#C7B2D6"},
+  {name:"空澄セナ", key:"sena", alias:"asumisena", yt:"UCF_U2GCKHvDz52jWdizppIA", tw:"asumisena", color:"#FFFFFF"},
+  {name:"橘ひなの", key:"hinano", alias:"tachibanahinano", yt:"UCvUc0m317LWTTPZoBQV479A", tw:"hinanotachiba7", color:"#FA96C8"},
+  {name:"英リサ", key:"lisa", alias:"hanabusalisa", yt:"UCurEA8YoqFwimJcAuSHU0MQ", tw:"lisahanabusa", color:"#D1DE79"},
+  {name:"如月れん", key:"ren", alias:"kisaragiren", yt:"UCGWa1dMU_sDCaRQjdabsVgg", tw:"ren_kisaragi__", color:"#BE2152"},
+  {name:"神成きゅぴ", key:"qpi", alias:"kaminariqpi", yt:"UCMp55EbT_ZlqiMS3lCj01BQ", tw:"kaminariqpi", color:"#FFD23C"},
+  {name:"八雲べに", key:"beni", alias:"yakumobeni", yt:"UCjXBuHmWkieBApgBhDuJMMQ", tw:"yakumobeni", color:"#85CAB3"},
+  {name:"藍沢エマ", key:"ema", alias:"aizawaema", yt:"UCPkKpOHxEDcwmUAnRpIu-Ng", tw:"ema_aizawa", color:"#B4F1F9"},
+  {name:"紫宮るな", key:"runa", alias:"shinomiyaruna", yt:"UCD5W21JqNMv_tV9nfjvF9sw", tw:"shinomiya_runa", color:"#D6ADFF"},
+  {name:"猫汰つな", key:"tsuna", alias:"nekotatsuna", yt:"UCIjdfjcSaEgdjwbgjxC3ZWg", tw:"tsuna_nekota", color:"#FF3652"},
+  {name:"白波らむね", key:"ramune", alias:"shiranamiramune", yt:"UC61OwuYOVuKkpKnid-43Twg", tw:"ramuneshiranami", color:"#8ECED9"},
+  {name:"小森めと", key:"meto", alias:"komorimeto", yt:"UCzUNASdzI4PV5SlqtYwAkKQ", tw:"met_komori", color:"#FBA03F"},
+  {name:"夢野あかり", key:"akari", alias:"yumenoakari", yt:"UCS5l_Y0oMVTjEos2LuyeSZQ", tw:"akarindao", color:"#FF8684"},
+  {name:"夜乃くろむ", key:"kuromu", alias:"yanokuromu", yt:"UCX4WL24YEOUYd7qDsFSLDOw", tw:"kuromuyano", color:"#909EC8"},
+  {name:"紡木こかげ", key:"kokage", alias:"tsumugikokage", yt:"UC-WX1CXssCtCtc2TNIRnJzg", tw:"kokagetsumugi", color:"#5195E1"},
+  {name:"千燈ゆうひ", key:"yuuhi", alias:"sendoyuuhi", yt:"UCuDY3ibSP2MFRgf7eo3cojg", tw:"sendo_yuuhi", color:"#ED784A"},
+  {name:"蝶屋はなび", key:"hanabi", alias:"choyahanabi", yt:"UCL9hJsdk9eQa0IlWbFB2oRg", tw:"choyahanabi", color:"#EA5506"},
+  {name:"甘結もか", key:"moka", alias:"amayumoka", yt:"UC8vKBjGY2HVfbW9GAmgikWw", tw:null, color:"#ECA0AA"},
+  {name:"銀城サイネ", key:"saine", alias:"ginjosaine", yt:"UC2xXx1m1jeL0W84_0jTg-Yw", tw:"saineginjo", color:"#58535E"},
+  {name:"龍巻ちせ", key:"chise", alias:"tatsumakichise", yt:"UCoW8qQy80mKH0RJTKAK-nNA", tw:null, color:"#BEFF77"}
+];
+var MAX = 6;
+var LS_KEY = "vspo-multiview-v1";
+var state = { windows: [], mainId: null, layout: "main" };
+var seq = 0;
+var audioUnlocked = false; // ユーザーが画面をタップしたら true（メイン音声を有効化できる）
+
+/* ---- 画面の自動ロック／消灯防止（Screen Wake Lock API） ----
+   窓が1つでも再生中なら wake lock を保持し、窓ゼロ・全停止で解除する。
+   ページ非表示で自動解除されたら、再表示時（visibilitychange）に再取得する。
+   非対応・取得失敗（ユーザー操作前で許可されない等）は黙って無視し、
+   次のタップで再試行する。再生自体には影響させない。 */
+var wakeLockSentinel = null;
+var wakeLockRequesting = false;
+var wakeLockLastAttempt = 0;
+function anyPlaying(){
+  return state.windows.some(function(w){ return w.playing; });
+}
+function wakeLockStatusText(){
+  if (!("wakeLock" in navigator)) return "非対応（このブラウザでは使えません）";
+  if (wakeLockSentinel) return "有効（再生中は画面の自動消灯を防止）";
+  if (anyPlaying()) return "取得待ち／取得できませんでした（画面をタップすると再試行）";
+  return "待機中（再生開始で有効化）";
+}
+function refreshWakeLockDiag(){
+  var el = document.getElementById("wakeLockDiag");
+  if (el) el.textContent = wakeLockStatusText();
+}
+function releaseWakeLock(){
+  var s = wakeLockSentinel;
+  wakeLockSentinel = null;
+  if (s){ try{ s.release().catch(function(){}); }catch(e){} }
+  refreshWakeLockDiag();
+}
+function updateWakeLock(force){
+  if (!("wakeLock" in navigator)) return;
+  if (!anyPlaying()){ releaseWakeLock(); return; }
+  if (wakeLockSentinel || wakeLockRequesting) return;
+  if (document.visibilityState !== "visible") return;
+  var now = Date.now();
+  if (!force && now - wakeLockLastAttempt < 2000) return; // 失敗時の連打防止
+  wakeLockLastAttempt = now;
+  wakeLockRequesting = true;
+  try{
+    navigator.wakeLock.request("screen").then(function(sentinel){
+      wakeLockRequesting = false;
+      // 取得中に窓が全部閉じられた／非表示になった場合はすぐ解除する
+      if (!anyPlaying() || document.visibilityState !== "visible"){
+        try{ sentinel.release().catch(function(){}); }catch(e){}
+        refreshWakeLockDiag();
+        return;
+      }
+      wakeLockSentinel = sentinel;
+      sentinel.addEventListener("release", function(){
+        // 非表示化などで自動解除されたら参照を消す（再表示時に再取得）
+        if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+        refreshWakeLockDiag();
+      });
+      refreshWakeLockDiag();
+    }).catch(function(){
+      wakeLockRequesting = false;
+      refreshWakeLockDiag();
+    });
+  }catch(e){
+    wakeLockRequesting = false;
+  }
+}
+document.addEventListener("visibilitychange", function(){
+  if (document.visibilityState === "visible") updateWakeLock(true);
+});
+/* 取得がユーザー操作待ちで失敗していた場合に備え、タップでも再試行する */
+document.addEventListener("pointerdown", function(){ updateWakeLock(true); }, true);
+window.addEventListener("pageshow", function(){ updateWakeLock(true); });
+
+function ancestorOriginList(){
+  var list = [];
+  try{
+    var ao = location.ancestorOrigins;
+    if (ao) for (var i = 0; i < ao.length; i++) list.push(ao[i]);
+  }catch(e){}
+  return list;
+}
+function hostOf(url){
+  try{ return new URL(url).hostname; }catch(e){ return ""; }
+}
+/* Twitchのparentは、ラッパー内表示だとトップ側ドメインとの一致も見られるため、
+   考えられる埋め込み元ホストをすべて併記する（parentは複数指定可）。 */
+function twitchParents(){
+  var candidates = [location.hostname, hostOf(document.referrer)];
+  ancestorOriginList().forEach(function(o){ candidates.push(hostOf(o)); });
+  candidates.push("muse.ai");
+  var seen = {}, out = [];
+  candidates.forEach(function(h){
+    h = String(h || "").trim().toLowerCase();
+    if (!h || seen[h] || !/^[a-z0-9.-]+$/.test(h)) return;
+    seen[h] = 1; out.push(h);
+  });
+  return out;
+}
+function twitchParentParams(){
+  return twitchParents().map(function(h){
+    return "&parent=" + encodeURIComponent(h);
+  }).join("");
+}
+function isYT(w){ return w.kind.indexOf("yt") === 0; }
+/* v2.0: ミュートかどうかはメインかどうかではなく、その窓の音量スライダーで決まる */
+function desiredMuted(w){ return !(w.volume > 0); }
+
+/* 初期srcは窓ごとに一度だけ決める。以後のミュート切替はプレイヤーAPIで行い、
+   srcの書き換え（＝再読み込み）はしない。 */
+function embedSrc(w){
+  /* 自動再生を確実に始めるため、メイン窓もまずミュートで開始する
+     （音声付き自動再生はブラウザのポリシーで止められることがある）。
+     メインの音声は再生開始後にプレイヤーAPIで解除を試み、
+     駄目なら最初のタップで有効化する。playsinlineでiPhoneでもインライン再生。 */
+  if (w.kind === "yt-video"){
+    /* controls=1を明示し、広告のスキップボタンなど公式プレイヤーの
+       操作UIを隠さない。cc_load_policy=0で字幕をデフォルトオフにする
+       （ユーザー設定で字幕が優先される場合に備え、準備完了後に
+       プレイヤーAPIでも字幕モジュールをオフにする）。 */
+    var q = "autoplay=1&mute=1&playsinline=1&rel=0&controls=1" +
+      "&cc_load_policy=0&enablejsapi=1";
+    if (/^https?:$/.test(location.protocol) && location.origin && location.origin !== "null")
+      q += "&origin=" + encodeURIComponent(location.origin);
+    return "https://www.youtube.com/embed/" + encodeURIComponent(w.ref) + "?" + q;
+  }
+  if (w.kind === "twitch-video"){
+    return "https://player.twitch.tv/?video=" + encodeURIComponent(w.ref) +
+      twitchParentParams() + "&autoplay=true&muted=true";
+  }
+  return "https://player.twitch.tv/?channel=" + encodeURIComponent(w.ref) +
+    twitchParentParams() + "&autoplay=true&muted=true";
+}
+function externalUrl(w){
+  if (w.kind === "yt-video") return "https://www.youtube.com/watch?v=" + w.ref;
+  if (w.kind === "twitch-video") return "https://www.twitch.tv/videos/" + w.ref.replace(/^v/,"");
+  return "https://www.twitch.tv/" + w.ref;
+}
+
+function makeWindow(kind, ref, label, color, live){
+  return {id: ++seq, kind:kind, ref:ref, label:label, color:color || "#888",
+    live:!!live, playing:false, ready:false, volume:0, volumeAssigned:false,
+    el:null, poster:null, posterHint:null, stopBtn:null, soundBtn:null, screen:null,
+    ytMuted:null, ytState:null, confirmedUnmuted:false,
+    autoUnmuteTried:false, autoUnmuteAt:0, autoUnmuteFailed:false,
+    autoUnmuteTimer:null, autoUnmuteRetries:0, captionsOffAttempts:0,
+    iframe:null, twPlayer:null, playerStarted:false};
+}
+function validSpec(kind, ref){
+  if (kind === "yt-video") return /^[A-Za-z0-9_-]{6,20}$/.test(ref || "");
+  if (kind === "twitch") return /^[a-z0-9_]{3,25}$/.test(ref || "");
+  if (kind === "twitch-video") return /^v?[0-9]+$/.test(ref || "");
+  return false; // yt-live（live_stream?channel=）は不安定なため受け付けない
+}
+
+/* 窓構成は保存しない。開いたときは #w= / ?w= の引き継ぎ指定がある場合のみ窓を表示し、
+   指定がなければ窓ゼロで始まる（配信が終わった窓が次回残らないようにするため）。
+   旧バージョンが保存したデータが残っていれば削除する。 */
+try{ localStorage.removeItem(LS_KEY); }catch(e){}
+
+/* ---- URLでの窓指定 ----
+   ?w=yt:VIDEO_ID:memberKey,tw:TWITCH_CHANNEL:memberKey&main=0
+   #w=yt:VIDEO_ID:memberKey,tw:TWITCH_CHANNEL:memberKey&main=0 （ハッシュ形式も可）
+   配信中一覧側から具体的なvideoIdを渡してもらうための入口。
+   指定がない場合は窓ゼロで始まる。不正な項目は無視する。
+   既に開いている同じ窓はそのまま使い回し、再生中のiframeに触らない。 */
+function normalizeKey(s){
+  return String(s || "").toLowerCase().replace(/[\s\-_・]/g, "");
+}
+function findMember(memberKey){
+  if (!memberKey) return null;
+  var k = normalizeKey(memberKey);
+  for (var i = 0; i < MEMBERS.length; i++){
+    var m = MEMBERS[i];
+    var candidates = [m.key, m.alias, m.name, m.tw, m.yt];
+    for (var j = 0; j < candidates.length; j++){
+      if (candidates[j] && normalizeKey(candidates[j]) === k) return m;
+    }
+  }
+  return null;
+}
+var queryWindowCount = null; // null = 窓指定なし
+var queryWindowSource = null; // "?w=" または "#w="
+function windowParams(){
+  try{
+    var q = new URLSearchParams(location.search);
+    if (q.get("w")){ queryWindowSource = "?w="; return q; }
+  }catch(e){}
+  try{
+    var h = location.hash.replace(/^#/, "");
+    if (h){
+      var hp = new URLSearchParams(h);
+      if (hp.get("w")){ queryWindowSource = "#w="; return hp; }
+    }
+  }catch(e){}
+  return null;
+}
+function applyQueryWindows(){
+  var params = windowParams();
+  if (!params) return false;
+  var raw = params.get("w");
+  if (!raw || !raw.trim()) return false;
+  var reserved = ["directory","search","settings","subscriptions","inventory",
+    "drops","wallet","login","signup","videos"];
+  var specs = [];
+  raw.split(",").forEach(function(entry){
+    if (specs.length >= MAX) return;
+    var parts = entry.trim().split(":");
+    if (parts.length < 2 || parts.length > 3) return;
+    var type = parts[0].trim().toLowerCase();
+    var ref = parts[1].trim();
+    var memberKey = parts[2] ? parts[2].trim() : "";
+    try{ memberKey = decodeURIComponent(memberKey); }catch(e){}
+    var member = findMember(memberKey);
+    var kind = null, label = null;
+    if (type === "yt" || type === "youtube"){
+      if (!/^[A-Za-z0-9_-]{6,20}$/.test(ref)) return;
+      kind = "yt-video";
+      label = member ? member.name : "YouTubeライブ";
+    } else if (type === "tw" || type === "twitch"){
+      ref = ref.toLowerCase();
+      if (!/^[a-z0-9_]{3,25}$/.test(ref) || reserved.indexOf(ref) !== -1) return;
+      kind = "twitch";
+      label = member ? member.name : ref;
+    } else {
+      return;
+    }
+    if (specs.some(function(s){ return s.kind === kind && s.ref === ref; })) return;
+    specs.push({kind:kind, ref:ref, label:label,
+      color: member ? member.color : "#888", live:true});
+  });
+  queryWindowCount = specs.length;
+
+  // 既存窓と突き合わせて再利用する（再生中の窓はそのまま残す）
+  var oldMainId = state.mainId;
+  var reused = {};
+  var next = specs.map(function(s){
+    var existing = state.windows.filter(function(w){
+      return w.kind === s.kind && w.ref === s.ref && !reused[w.id];
+    })[0];
+    if (existing){
+      reused[existing.id] = 1;
+      existing.label = s.label; existing.color = s.color; existing.live = true;
+      refreshWindowLabel(existing);
+      return existing;
+    }
+    return makeWindow(s.kind, s.ref, s.label, s.color, s.live);
+  });
+  state.windows.forEach(function(w){
+    if (!reused[w.id] && next.indexOf(w) === -1 && w.el) w.el.remove();
+  });
+  state.windows = next;
+  var mainIdx = parseInt(params.get("main"), 10);
+  if (!(mainIdx >= 0 && mainIdx < next.length)) mainIdx = 0;
+  state.mainId = next.length ? next[mainIdx].id : null;
+  var layout = params.get("layout");
+  if (layout === "grid" || layout === "main") state.layout = layout;
+  syncLayout();
+  if (oldMainId !== state.mainId) applyMuteChange(oldMainId, state.mainId);
+  return true;
+}
+
+/* ---- プレイヤーAPI（ミュート・再生・停止。再読み込みなし） ---- */
+function ytCommand(w, func, args){
+  if (!w.iframe || !w.iframe.contentWindow) return;
+  try{
+    w.iframe.contentWindow.postMessage(
+      JSON.stringify({event:"command", func:func, args:args || []}),
+      "https://www.youtube.com");
+  }catch(e){}
+}
+/* 字幕を初期オフにする。cc_load_policy=0だけではユーザー設定が
+   優先されることがあるため、APIでも字幕トラック解除＋モジュール停止を送る。
+   準備完了時と最初の再生開始時の最大2回まで（後から手動で字幕を
+   オンにした場合に、再生のたびに消してしまわないため）。 */
+function disableCaptions(w){
+  if (!isYT(w) || w.captionsOffAttempts >= 2) return;
+  w.captionsOffAttempts++;
+  ytCommand(w, "setOption", ["captions", "track", {}]);
+  ytCommand(w, "unloadModule", ["captions"]);
+}
+/* v2.0: 窓ごとの音量（0〜100）をプレイヤーへ反映する。
+   0%はミュート、1%以上はその音量で鳴らす。
+   ユーザー操作なしでのミュート解除は、自動再生直後の試行（force）以外しない
+   （準備完了前に解除すると自動再生自体が止められることがあるため）。
+   タップ前はミュート再生のままにし、audioUnlocked後にスライダー設定が効く。 */
+function applyVolume(w, force){
+  if (!w.playerStarted) return;
+  var vol = Math.max(0, Math.min(100, Math.round(w.volume || 0)));
+  var muted = vol <= 0;
+  if (!muted && !audioUnlocked && !force) return;
+  if (isYT(w)){
+    ytCommand(w, "setVolume", [vol]);
+    ytCommand(w, muted ? "mute" : "unMute");
+  } else if (w.twPlayer){
+    try{ w.twPlayer.setVolume(vol / 100); }catch(e){}
+    try{ w.twPlayer.setMuted(muted); }catch(e){}
+  } else if (w.iframe && w.iframe.contentWindow){
+    // 公式JS APIが読み込めなかった場合のフォールバック（素のiframe）
+    try{
+      w.iframe.contentWindow.postMessage(
+        {eventName:"setVolume", params:{volume:vol / 100}}, "https://player.twitch.tv");
+      w.iframe.contentWindow.postMessage(
+        {eventName:"setMuted", params:{muted:muted}}, "https://player.twitch.tv");
+    }catch(e){}
+  }
+}
+function setMuted(w, muted, force){
+  if (!w.playerStarted) return;
+  if (muted){
+    if (isYT(w)) ytCommand(w, "mute");
+    else if (w.twPlayer){ try{ w.twPlayer.setMuted(true); }catch(e){} }
+    else if (w.iframe && w.iframe.contentWindow){
+      try{
+        w.iframe.contentWindow.postMessage(
+          {eventName:"setMuted", params:{muted:true}}, "https://player.twitch.tv");
+      }catch(e){}
+    }
+    return;
+  }
+  if (desiredMuted(w)) return; // スライダー0%の窓は解除しない
+  applyVolume(w, force);
+}
+function applyDesiredMute(w){ applyVolume(w); }
+/* メイン入れ替えで音声状態が変わるのは旧メインと新メインだけ。その2窓にだけ送る。 */
+function applyMuteChange(oldMainId, newMainId){
+  [oldMainId, newMainId].forEach(function(id){
+    if (id == null) return;
+    var w = state.windows.filter(function(x){ return x.id === id; })[0];
+    if (w && w.playing) applyDesiredMute(w);
+  });
+  var nm = state.windows.filter(function(x){ return x.id === newMainId; })[0];
+  if (nm && nm.playing && !audioUnlocked) scheduleAutoUnmute(nm);
+}
+/* 画面のどこかをタップしたらメインの音声を有効化する
+   （iframe内のタップは親に届かないため、メイン窓のバーにもボタンを出す） */
+function unlockAudio(){
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  state.windows.forEach(function(w){
+    if (w.playing) applyDesiredMute(w);
+    syncWindow(w);
+  });
+  renderVolumeDrawer();
+}
+document.addEventListener("pointerdown", function(e){
+  if (audioUnlocked) return;
+  var t = e.target;
+  // メイン入替・停止・閉じる・外部で開くは、その操作自体で音声状態を決める
+  if (t && t.closest && t.closest(".make-main,.stop,.close,.ext")) return;
+  unlockAudio();
+}, true);
+function pausePlayer(w){
+  if (!w.playerStarted) return;
+  if (isYT(w)) ytCommand(w, "pauseVideo");
+  else if (w.twPlayer){ try{ w.twPlayer.pause(); }catch(e){} }
+}
+function playPlayer(w){
+  if (!w.playerStarted) return;
+  if (isYT(w)) ytCommand(w, "playVideo");
+  else if (w.twPlayer){ try{ w.twPlayer.play(); }catch(e){} }
+}
+function resumePlayer(w){
+  if (!w.playerStarted) return;
+  playPlayer(w);
+  if (audioUnlocked || desiredMuted(w)) applyDesiredMute(w);
+  else scheduleAutoUnmute(w); // メインはまずミュート再生し、直後に音声解除を試みる
+}
+/* 自動再生が始まった頃に、メイン窓のミュート解除を一度だけ試みる。
+   窓作成直後（startPlayback）などプレイヤー準備完了前に呼ばれても、
+   ここで諦めず、準備完了・再生開始まで再試行を続ける。
+   YouTube／Twitch共通で、再生開始・準備完了の各タイミングから呼ぶ。 */
+function scheduleAutoUnmute(w){
+  if (!w || audioUnlocked || w.autoUnmuteTried || w.id !== state.mainId) return;
+  if (desiredMuted(w)) return; // 音量0%のメインは解除しない
+  if (w.autoUnmuteTimer) return; // 既に予約済みなら二重に張らない
+  var delay = (w.ready && w.playing) ? 900 : 600;
+  w.autoUnmuteTimer = setTimeout(function(){
+    w.autoUnmuteTimer = null;
+    tryAutoUnmute(w);
+  }, delay);
+}
+function tryAutoUnmute(w){
+  if (audioUnlocked || w.autoUnmuteTried || w.id !== state.mainId) return;
+  if (desiredMuted(w)) return;
+  if (state.windows.indexOf(w) === -1) return; // 閉じられた窓は追わない
+  if (!w.playing){ w.autoUnmuteRetries = 0; return; } // 再開時に改めて予約される
+  /* 準備完了前、またはYouTubeでまだ再生状態（1）になっていない間は
+     ミュート解除を送らず再試行する（早く解除すると自動再生自体が
+     止められることがあるため）。状態が取得できていない（null）場合は
+     準備完了を根拠に進める。 */
+  var ytNotPlayingYet = isYT(w) && w.ytState !== null && w.ytState !== 1;
+  if (!w.ready || ytNotPlayingYet){
+    if (++w.autoUnmuteRetries <= 30){
+      scheduleAutoUnmute(w);
+    } else {
+      // 約18秒待っても再生が始まらない場合は諦め、音声ボタンに委ねる。
+      // その後onReady／再生開始が来れば再試行回数はリセットされる。
+      w.autoUnmuteFailed = true;
+      syncWindow(w);
+    }
+    return;
+  }
+  w.autoUnmuteTried = true;
+  w.autoUnmuteAt = Date.now();
+  setMuted(w, false, true);
+  setTimeout(function(){ verifyAutoUnmute(w); }, 1400);
+}
+function verifyAutoUnmute(w){
+  if (audioUnlocked || w.id !== state.mainId || desiredMuted(w)) return;
+  var stillMuted = null, paused = false;
+  if (isYT(w)){
+    stillMuted = w.ytMuted;
+    paused = (w.ytState === 2);
+  } else if (w.twPlayer){
+    try{ stillMuted = w.twPlayer.getMuted(); }catch(e){}
+    try{ paused = !!(w.twPlayer.isPaused && w.twPlayer.isPaused()); }catch(e){}
+  }
+  if (stillMuted === false && !paused){
+    w.confirmedUnmuted = true;
+  } else {
+    w.autoUnmuteFailed = true;
+    if (paused && w.playing){ setMuted(w, true, true); playPlayer(w); }
+  }
+  syncWindow(w);
+}
+/* 音声解除が原因で止まったら、ミュートに戻して再生を続ける（音声はタップ待ち） */
+function recoverFromAutoUnmutePause(w){
+  if (audioUnlocked || !w.playing || !w.autoUnmuteAt) return;
+  if (Date.now() - w.autoUnmuteAt > 3500) return;
+  w.autoUnmuteAt = 0;
+  w.autoUnmuteFailed = true;
+  w.confirmedUnmuted = false;
+  setMuted(w, true, true);
+  playPlayer(w);
+  syncWindow(w);
+}
+/* プレイヤー準備完了時：その時点の希望状態（再生/停止・ミュート）を反映する */
+function onPlayerReady(w){
+  if (w.ready) return;
+  w.ready = true;
+  w.autoUnmuteRetries = 0; // 準備完了を機に自動ミュート解除を再試行できるように
+  disableCaptions(w);
+  if (desiredMuted(w)) applyDesiredMute(w); // 副窓はミュート確定
+  if (w.playing){
+    resumePlayer(w);
+    /* メイン窓はここ（準備完了時）でも自動ミュート解除を予約する。
+       resumePlayer内でも予約するが、タイマーガードで二重にはならない。
+       setMutedの通常ガード（ユーザー操作なしの解除抑止）を通さず、
+       再生開始後にforce付きで一度だけ試行するのがこの経路。 */
+    scheduleAutoUnmute(w);
+  } else {
+    pausePlayer(w);
+  }
+}
+/* YouTubeからのpostMessageで準備完了を検知する */
+window.addEventListener("message", function(e){
+  if (e.origin !== "https://www.youtube.com" &&
+      e.origin !== "https://www.youtube-nocookie.com") return;
+  var w = state.windows.filter(function(x){
+    return x.iframe && x.iframe.contentWindow === e.source;
+  })[0];
+  if (!w) return;
+  var data = e.data;
+  if (typeof data === "string"){
+    try{ data = JSON.parse(data); }catch(err){ return; }
+  }
+  if (!data) return;
+  var info = data.info;
+  var prevYtState = w.ytState;
+  if (info && typeof info === "object"){
+    if (typeof info.muted === "boolean"){
+      w.ytMuted = info.muted;
+      if (!info.muted && w.id === state.mainId && !w.confirmedUnmuted){
+        w.confirmedUnmuted = true;
+        syncWindow(w);
+      }
+    }
+    if (typeof info.playerState === "number") w.ytState = info.playerState;
+  } else if (typeof info === "number" && data.event === "onStateChange"){
+    w.ytState = info;
+  }
+  if (w.ytState === 2) recoverFromAutoUnmutePause(w);
+  if (data.event === "onReady" || data.event === "infoDelivery" ||
+      data.event === "onStateChange"){
+    onPlayerReady(w);
+  }
+  /* YouTubeで再生が始まった瞬間（状態1への遷移）にも自動ミュート解除を
+     予約する。準備完了より再生開始が遅れた場合や、再試行上限に達した
+     後で再生が始まった場合でも、ここから試行できる。 */
+  if (w.ytState === 1 && prevYtState !== 1){
+    // 字幕モジュールが遅れて読み込まれた場合の2回目（少し待ってから）
+    setTimeout(function(){ disableCaptions(w); }, 1200);
+    if (!w.autoUnmuteTried){
+      w.autoUnmuteRetries = 0;
+      if (w.playing) scheduleAutoUnmute(w);
+    }
+  }
+});
+
+/* プレイヤーは窓ごとに一度だけ作る。以後はAPI操作のみ。 */
+function ensurePlayer(w, screen){
+  if (w.playerStarted) return;
+  w.playerStarted = true;
+  if (isYT(w)){
+    var f = document.createElement("iframe");
+    f.src = embedSrc(w);
+    f.title = w.label + " のプレイヤー";
+    f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+    f.setAttribute("allowfullscreen", "");
+    f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    f.setAttribute("playsinline", "");
+    f.addEventListener("load", function(){
+      // YouTube IFrame APIのイベント購読開始（onReady等を受け取るため）
+      try{
+        f.contentWindow.postMessage(
+          JSON.stringify({event:"listening", id:"win-" + w.id}),
+          "https://www.youtube.com");
+      }catch(e){}
+    });
+    w.iframe = f;
+    screen.appendChild(f);
+  } else if (window.Twitch && window.Twitch.Player){
+    var host = document.createElement("div");
+    host.className = "player-host";
+    host.id = "tw-host-" + w.id;
+    screen.appendChild(host);
+    var opts = {
+      width: "100%", height: "100%",
+      parent: twitchParents(),
+      autoplay: true,
+      muted: true
+    };
+    if (w.kind === "twitch-video") opts.video = w.ref;
+    else opts.channel = w.ref;
+    try{
+      w.twPlayer = new window.Twitch.Player(host.id, opts);
+      var TP = window.Twitch.Player;
+      // Brave等のWebKit系ブラウザで自動再生を通すため、iframe生成直後に
+      // autoplay許可とplaysinlineを付ける（READY後では遅い場合がある）
+      var tf = host.querySelector("iframe");
+      if (tf){
+        tf.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+        tf.setAttribute("allowfullscreen", "");
+        tf.setAttribute("playsinline", "");
+        w.iframe = tf;
+      }
+      w.twPlayer.addEventListener(TP.READY, function(){
+        var f = host.querySelector("iframe");
+        if (f){
+          f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+          f.setAttribute("playsinline", "");
+          w.iframe = f;
+        }
+        // ミュート状態で再生を明示的に試行する
+        try{ w.twPlayer.setMuted(true); }catch(e){}
+        try{ w.twPlayer.play(); }catch(e){}
+        onPlayerReady(w);
+      });
+      w.twPlayer.addEventListener(TP.PLAY || "play", function(){
+        if (w.playing) scheduleAutoUnmute(w);
+      });
+      w.twPlayer.addEventListener(TP.PAUSE || "pause", function(){
+        recoverFromAutoUnmutePause(w);
+      });
+      w.twPlayer.addEventListener(TP.PLAYBACK_BLOCKED || "playback_blocked", function(){
+        // 自動再生が止められたらポスターに戻し、タップで再生できるようにする
+        w.playing = false;
+        syncWindow(w);
+      });
+    }catch(e){
+      w.twPlayer = null;
+    }
+    if (!w.twPlayer) createTwitchIframe(w, screen);
+  } else {
+    createTwitchIframe(w, screen);
+  }
+}
+function createTwitchIframe(w, screen){
+  var f = document.createElement("iframe");
+  f.src = embedSrc(w);
+  f.title = w.label + " のプレイヤー";
+  f.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+  f.setAttribute("allowfullscreen", "");
+  f.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+  f.setAttribute("playsinline", "");
+  f.addEventListener("load", function(){
+    // 公式JS APIが使えない場合でも、読み込み完了を準備完了とみなして
+    // 自動ミュート解除の再試行が進むようにする
+    onPlayerReady(w);
+  });
+  w.iframe = f;
+  screen.appendChild(f);
+}
+
+/* ---- 窓DOM（一度作ったら付け替えない） ---- */
+function refreshWindowLabel(w){
+  if (!w.el) return;
+  w.el.querySelector(".name").textContent = w.label;
+  w.el.querySelector(".dot").style.background = w.color;
+  w.el.querySelector(".pname").textContent = w.label;
+  w.el.querySelector(".poster").setAttribute("aria-label", w.label + "を再生");
+  w.el.querySelector(".close").setAttribute("aria-label", w.label + "の窓を閉じる");
+}
+function createWindowEl(w){
+  var box = document.createElement("section");
+  box.className = "win";
+
+  var bar = document.createElement("div"); bar.className = "bar";
+  var dot = document.createElement("span"); dot.className = "dot"; dot.style.background = w.color;
+  var name = document.createElement("span"); name.className = "name"; name.textContent = w.label;
+  var plat = document.createElement("span");
+  plat.className = "plat " + (isYT(w) ? "yt" : "tw");
+  plat.textContent = isYT(w) ? "YouTube" : "Twitch";
+  var spacer = document.createElement("span"); spacer.className = "spacer";
+  bar.appendChild(dot); bar.appendChild(name); bar.appendChild(plat); bar.appendChild(spacer);
+
+  var mk = document.createElement("button");
+  mk.className = "make-main"; mk.textContent = "メインにする";
+  mk.addEventListener("click", function(){ setMain(w.id); });
+  bar.appendChild(mk);
+  var tag = document.createElement("span");
+  tag.className = "main-tag"; tag.textContent = "メイン";
+  bar.appendChild(tag);
+  var sound = document.createElement("button");
+  sound.className = "sound";
+  sound.textContent = "音声を有効にする";
+  sound.style.display = "none";
+  sound.addEventListener("click", function(){
+    unlockAudio();
+    applyDesiredMute(w);
+    syncWindow(w);
+  });
+  bar.appendChild(sound);
+  w.soundBtn = sound;
+
+  var stop = document.createElement("button");
+  stop.className = "stop";
+  stop.textContent = "停止"; stop.style.display = "none";
+  stop.addEventListener("click", function(){
+    w.playing = false;
+    pausePlayer(w);
+    syncWindow(w);
+  });
+  bar.appendChild(stop);
+  w.stopBtn = stop;
+
+  var ext = document.createElement("a");
+  ext.className = "ext";
+  ext.href = externalUrl(w); ext.target = "_blank"; ext.rel = "noopener";
+  ext.textContent = "外部で開く";
+  bar.appendChild(ext);
+
+  var close = document.createElement("button");
+  close.className = "close";
+  close.textContent = "✕"; close.setAttribute("aria-label", w.label + "の窓を閉じる");
+  close.addEventListener("click", function(){ removeWindow(w); });
+  bar.appendChild(close);
+  box.appendChild(bar);
+
+  var screen = document.createElement("div"); screen.className = "screen";
+  var p = document.createElement("button");
+  p.className = "poster";
+  p.setAttribute("aria-label", w.label + "を再生");
+  if (w.kind === "yt-video" && /^[A-Za-z0-9_-]{6,20}$/.test(w.ref)){
+    p.classList.add("has-thumb");
+    p.style.backgroundImage =
+      "linear-gradient(rgba(0,0,0,.45),rgba(0,0,0,.45))," +
+      "url(https://i.ytimg.com/vi/" + w.ref + "/hqdefault.jpg)";
+  }
+  var pn = document.createElement("span"); pn.className = "pname"; pn.textContent = w.label;
+  var play = document.createElement("span"); play.className = "play"; play.textContent = "▶";
+  var hint = document.createElement("span"); hint.className = "hint";
+  p.appendChild(pn); p.appendChild(play); p.appendChild(hint);
+  p.addEventListener("click", function(){
+    unlockAudio();
+    var first = !w.playerStarted;
+    w.playing = true;
+    ensurePlayer(w, screen);
+    if (!first) resumePlayer(w); // 再開もAPIのみ。iframeは作り直さない
+    syncWindow(w);
+  });
+  screen.appendChild(p);
+  box.appendChild(screen);
+
+  w.el = box; w.poster = p; w.posterHint = hint; w.screen = screen;
+  return box;
+}
+function syncWindow(w){
+  if (!w.el) return;
+  var isMain = w.id === state.mainId;
+  w.el.classList.toggle("main", isMain);
+  // 表示順はCSS orderだけ（DOM移動はiframe再読み込みの原因になるためしない）
+  var idx = state.windows.indexOf(w);
+  w.el.style.order = isMain ? 0 : idx + 1;
+  w.stopBtn.style.display = w.playing ? "" : "none";
+  if (w.soundBtn) w.soundBtn.style.display =
+    (isMain && w.playing && !audioUnlocked && !w.confirmedUnmuted && w.volume > 0) ? "" : "none";
+  /* 再生中はポスターを完全に消し、クリックも受け付けない。
+     プレイヤーの上にオーバーレイを重ねると広告のスキップボタンなど
+     公式UIの操作を奪ってしまうため、音声有効化はバーのボタン式に限る。 */
+  w.poster.style.display = w.playing ? "none" : "";
+  w.poster.style.pointerEvents = w.playing ? "none" : "";
+  w.poster.style.visibility = w.playing ? "hidden" : "";
+  var isVideo = (w.kind === "yt-video" && !w.live) || w.kind === "twitch-video";
+  w.posterHint.textContent = (isYT(w) ? "YouTube" : "Twitch") +
+    (isVideo ? "動画" : "ライブ") + "を再生" + (w.volume > 0 ? "（音声あり）" : "（ミュート）");
+  updateWakeLock(); // 再生開始・停止に合わせて画面消灯防止を付け外しする
+}
+function renderCount(){
+  document.getElementById("countLabel").textContent =
+    state.windows.length ? state.windows.length + " / " + MAX + " 窓" : "";
+}
+function flashCount(msg){
+  var el = document.getElementById("countLabel");
+  el.textContent = msg;
+  setTimeout(renderCount, 2200);
+}
+/* 窓が作られたら、ポスターのタップ待ちにせず自動再生する */
+function startPlayback(w){
+  if (w.playerStarted){
+    if (w.playing) scheduleAutoUnmute(w);
+    return;
+  }
+  w.playing = true;
+  ensurePlayer(w, w.screen);
+  syncWindow(w);
+  /* この時点ではプレイヤー未準備のことが多いが、scheduleAutoUnmuteは
+     準備完了・再生開始まで再試行するので、ここで予約しておく。
+     メイン窓の音声は再生開始後に自動で解除を試みる。 */
+  scheduleAutoUnmute(w);
+}
+/* レイアウト・順序・クラスだけを同期する。既存窓のDOM/iframeには触らない。 */
+function syncLayout(){
+  var stage = document.getElementById("stage");
+  stage.className = "layout-" + state.layout + " count-" + state.windows.length;
+  document.getElementById("emptyState").style.display = state.windows.length ? "none" : "";
+  document.getElementById("layoutMain").setAttribute("aria-pressed", state.layout === "main");
+  document.getElementById("layoutGrid").setAttribute("aria-pressed", state.layout === "grid");
+  renderCount();
+  state.windows.forEach(function(w){
+    /* v2.0: 初期音量はメイン窓80%・副窓0%（いきなり全部鳴らないように）。
+       一度割り当てたらメイン入替でも各窓の設定を維持する。 */
+    if (!w.volumeAssigned){
+      w.volume = (w.id === state.mainId) ? 80 : 0;
+      w.volumeAssigned = true;
+    }
+    var isNew = !w.el;
+    if (isNew) stage.appendChild(createWindowEl(w)); // 新規窓だけ追加
+    syncWindow(w);
+    if (isNew) startPlayback(w); // 新規窓は自動再生（URL追加・引き継ぎとも）
+  });
+  renderVolumeDrawer(); // 窓の追加・削除・メイン変更にスライダーを追随させる
+  updateWakeLock(); // 窓ゼロになった場合の解除もここで拾う
+}
+
+function addWindow(kind, ref, label, color, live){
+  var dup = state.windows.some(function(w){ return w.kind === kind && w.ref === ref; });
+  if (dup){ flashCount("すでに開いています"); return; }
+  if (state.windows.length >= MAX){ flashCount("窓は最大" + MAX + "つまでです"); return; }
+  var w = makeWindow(kind, ref, label, color, live);
+  state.windows.push(w);
+  if (!state.mainId) state.mainId = w.id;
+  syncLayout();
+  document.getElementById("stage").scrollIntoView({behavior:"smooth", block:"start"});
+}
+function removeWindow(w){
+  var wasMain = state.mainId === w.id;
+  state.windows = state.windows.filter(function(x){ return x.id !== w.id; });
+  if (w.el) w.el.remove(); // 対象窓だけ取り除く
+  if (wasMain){
+    audioUnlocked = true; // 閉じる操作はユーザー操作
+    state.mainId = state.windows.length ? state.windows[0].id : null;
+    syncLayout();
+    if (state.mainId != null) applyMuteChange(null, state.mainId);
+  } else {
+    syncLayout();
+  }
+}
+function setMain(id){
+  if (state.mainId === id) return;
+  audioUnlocked = true; // メイン入替はユーザー操作
+  var oldMainId = state.mainId;
+  state.mainId = id;
+  syncLayout(); // 順序・大きさはCSSのみ。iframeは再生成・移動しない
+  applyMuteChange(oldMainId, id); // 音声切替は旧メイン・新メインへのAPI送信のみ
+}
+
+/* URL add */
+function parseUrl(raw){
+  var s = raw.trim();
+  if (!s) return null;
+  var u;
+  try{ u = new URL(s.indexOf("://") === -1 ? "https://" + s : s); }catch(e){ return null; }
+  var host = u.hostname.replace(/^(www\.|m\.)/, "");
+  var parts = u.pathname.split("/").filter(Boolean);
+  if (host === "youtube.com" || host === "youtube-nocookie.com"){
+    var v = u.searchParams.get("v");
+    if (v && validSpec("yt-video", v)) return {kind:"yt-video", ref:v, label:"YouTube動画"};
+    if ((parts[0] === "live" || parts[0] === "shorts" || parts[0] === "embed") &&
+        parts[1] && validSpec("yt-video", parts[1]))
+      return {kind:"yt-video", ref:parts[1], label:"YouTube動画"};
+    if (parts[0] === "channel" || parts[0] === "c" || (parts[0] || "").charAt(0) === "@")
+      return {error:"チャンネルURLだけでは再生できません。配信・動画ページのURL（watch?v=… や live/…）を貼ってください。"};
+    return null;
+  }
+  if (host === "youtu.be" && parts[0] && validSpec("yt-video", parts[0]))
+    return {kind:"yt-video", ref:parts[0], label:"YouTube動画"};
+  if (host === "twitch.tv"){
+    if (parts[0] === "videos" && parts[1])
+      return {kind:"twitch-video", ref:"v" + parts[1], label:"Twitch動画"};
+    var reserved = ["directory","search","settings","subscriptions","inventory","drops","wallet","login","signup"];
+    if (parts[0] && reserved.indexOf(parts[0].toLowerCase()) === -1)
+      return {kind:"twitch", ref:parts[0].toLowerCase(), label:parts[0]};
+    return null;
+  }
+  if (host === "player.twitch.tv"){
+    var ch = u.searchParams.get("channel");
+    if (ch) return {kind:"twitch", ref:ch.toLowerCase(), label:ch};
+  }
+  return null;
+}
+document.getElementById("urlAdd").addEventListener("click", function(){
+  var input = document.getElementById("urlInput");
+  var err = document.getElementById("urlError");
+  var parsed = parseUrl(input.value);
+  if (!parsed || parsed.error){
+    err.textContent = (parsed && parsed.error) ||
+      "YouTube動画・ライブURLか、TwitchチャンネルURLを貼り付けてください。";
+    return;
+  }
+  err.textContent = "";
+  input.value = "";
+  addWindow(parsed.kind, parsed.ref, parsed.label, "#888", false);
+});
+document.getElementById("urlInput").addEventListener("keydown", function(e){
+  if (e.key === "Enter") document.getElementById("urlAdd").click();
+});
+
+document.getElementById("layoutMain").addEventListener("click", function(){
+  state.layout = "main"; syncLayout();
+});
+document.getElementById("layoutGrid").addEventListener("click", function(){
+  state.layout = "grid"; syncLayout();
+});
+document.getElementById("clearAll").addEventListener("click", function(){
+  state.windows.forEach(function(w){ if (w.el) w.el.remove(); });
+  state.windows = []; state.mainId = null; syncLayout();
+});
+
+/* 現在の窓構成のままBraveで開き直す（広告回避用）。
+   アドレスをコピーしたうえで brave://open-url?url=… へ遷移する。 */
+function currentMultiviewUrl(){
+  var base = location.hostname
+    ? location.origin + location.pathname
+    : "https://clowncat001.github.io/multiview/";
+  var specs = [];
+  for (var i = 0; i < state.windows.length; i++){
+    var w = state.windows[i];
+    var member = findMember(w.label);
+    var key = member ? ":" + member.key : "";
+    if (w.kind === "yt-video") specs.push("yt:" + w.ref + key);
+    else if (w.kind === "twitch") specs.push("tw:" + w.ref + key);
+    else return location.href; // #w= で表せない窓がある場合は今のアドレスのまま
+  }
+  if (!specs.length) return base;
+  var mainIdx = 0;
+  state.windows.forEach(function(w, i){ if (w.id === state.mainId) mainIdx = i; });
+  return base + "#w=" + specs.join(",") + "&main=" + mainIdx +
+    (state.layout === "grid" ? "&layout=grid" : "");
+}
+document.getElementById("openBrave").addEventListener("click", function(){
+  var url = currentMultiviewUrl();
+  var open = function(){
+    location.href = "brave://open-url?url=" + encodeURIComponent(url);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(open, open);
+  } else {
+    try{
+      var ta = document.createElement("textarea");
+      ta.value = url; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+    }catch(e){}
+    open();
+  }
+});
+
+
+/* ================= v2.0試作: 音量ドロワー =================
+   画面下部に固定し、矢印ボタンで出し入れする。position:fixedなので
+   ページをスワイプしてもドロワー自体は動かない。 */
+var volWrap = document.getElementById("volWrap");
+var volToggle = document.getElementById("volToggle");
+var volDrawer = document.getElementById("volDrawer");
+function setVolDrawer(open){
+  volWrap.classList.toggle("open", open);
+  volToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  volToggle.textContent = open ? "音量 ▼" : "音量 ▲";
+  /* 開いている間はページ末尾がドロワーに隠れないよう下余白を足す */
+  requestAnimationFrame(function(){
+    document.body.style.setProperty("--bottom-padding",
+      open ? (volDrawer.offsetHeight + volToggle.offsetHeight + 8) + "px" : "0px");
+  });
+}
+volToggle.addEventListener("click", function(){
+  setVolDrawer(!volWrap.classList.contains("open"));
+});
+document.getElementById("volEnable").addEventListener("click", function(){
+  unlockAudio();
+});
+function renderVolumeDrawer(){
+  var rows = document.getElementById("volRows");
+  if (!rows) return;
+  rows.textContent = "";
+  var enableBtn = document.getElementById("volEnable");
+  if (enableBtn){
+    var anyAudible = state.windows.some(function(w){ return w.volume > 0; });
+    enableBtn.style.display = (!audioUnlocked && anyAudible) ? "" : "none";
+  }
+  if (!state.windows.length){
+    var empty = document.createElement("div");
+    empty.className = "vol-empty";
+    empty.textContent = "窓がありません。窓を開くとここに音量スライダーが出ます。";
+    rows.appendChild(empty);
+    return;
+  }
+  state.windows.forEach(function(w){
+    var row = document.createElement("div"); row.className = "vol-row";
+    var dot = document.createElement("span"); dot.className = "dot";
+    dot.style.background = w.color;
+    var name = document.createElement("span"); name.className = "vname";
+    name.textContent = w.label;
+    row.appendChild(dot); row.appendChild(name);
+    if (w.id === state.mainId){
+      var tag = document.createElement("span"); tag.className = "vmain";
+      tag.textContent = "メイン";
+      row.appendChild(tag);
+    }
+    var slider = document.createElement("input");
+    slider.type = "range"; slider.min = "0"; slider.max = "100"; slider.step = "1";
+    slider.value = String(Math.round(w.volume || 0));
+    slider.setAttribute("aria-label", w.label + "の音量");
+    var pct = document.createElement("span"); pct.className = "vpct";
+    pct.textContent = Math.round(w.volume || 0) + "%";
+    slider.addEventListener("input", function(){
+      w.volume = Number(slider.value);
+      w.volumeAssigned = true;
+      pct.textContent = w.volume + "%";
+      /* スライダー操作自体がユーザー操作なので音声を解禁して即反映する */
+      if (!audioUnlocked) unlockAudio();
+      applyVolume(w);
+      syncWindow(w);
+    });
+    row.appendChild(slider); row.appendChild(pct);
+    rows.appendChild(row);
+  });
+  if (volWrap.classList.contains("open")) setVolDrawer(true); // 下余白を再計算
+}
+
+/* ================= v2.0試作: 過去配信メニュー =================
+   右上のハンバーガーから開く。データは同フォルダの past.json を読む。
+   形式: {"updatedAt":"...","members":{"<memberKey>":[{title,url,date},...]}}
+   （メンバーkey直下の形式 {"<memberKey>":[...]} でも読める）
+   past.json が無い・読めない場合もページ自体は壊さず、メニュー内に表示する。 */
+var menuBtn = document.getElementById("menuBtn");
+var menuPanel = document.getElementById("menuPanel");
+var menuBackdrop = document.getElementById("menuBackdrop");
+var menuBody = document.getElementById("menuBody");
+var menuMsg = document.getElementById("menuMsg");
+var pastData = null;      // 読み込み済みデータ（members部分）
+var pastLoadState = "idle"; // idle | loading | ok | error
+function setMenu(open){
+  menuPanel.classList.toggle("open", open);
+  menuBackdrop.classList.toggle("open", open);
+  menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open && pastLoadState === "idle") loadPast();
+  if (open && pastLoadState !== "loading") renderMemberList();
+}
+menuBtn.addEventListener("click", function(){
+  setMenu(!menuPanel.classList.contains("open"));
+});
+document.getElementById("menuClose").addEventListener("click", function(){ setMenu(false); });
+menuBackdrop.addEventListener("click", function(){ setMenu(false); });
+document.addEventListener("keydown", function(e){
+  if (e.key === "Escape"){ setMenu(false); setVolDrawer(false); }
+});
+function loadPast(){
+  pastLoadState = "loading";
+  menuBody.textContent = "";
+  menuMsg.textContent = "過去配信データを読み込んでいます…";
+  fetch("past.json", {cache:"no-cache"}).then(function(res){
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }).then(function(json){
+    pastData = (json && json.members) ? json.members : json;
+    pastLoadState = "ok";
+    menuMsg.textContent = "";
+    renderMemberList();
+  }).catch(function(){
+    pastLoadState = "error";
+    menuBody.textContent = "";
+    menuMsg.textContent = "過去配信データ（past.json）を読み込めませんでした。" +
+      "このページと同じ場所に past.json が置かれているか確認してください。" +
+      "（複数窓視聴自体はそのまま使えます）";
+  });
+}
+function renderMemberList(){
+  document.getElementById("menuTitle").textContent = "過去配信";
+  menuBody.textContent = "";
+  if (pastLoadState === "loading") return;
+  if (pastLoadState === "error"){
+    menuMsg.textContent = "過去配信データ（past.json）を読み込めませんでした。" +
+      "このページと同じ場所に past.json が置かれているか確認してください。";
+    return;
+  }
+  menuMsg.textContent = "";
+  MEMBERS.forEach(function(m){
+    var btn = document.createElement("button");
+    btn.className = "member-btn";
+    var dot = document.createElement("span"); dot.className = "dot";
+    dot.style.background = m.color;
+    var name = document.createElement("span"); name.textContent = m.name;
+    var arrow = document.createElement("span"); arrow.className = "arrow";
+    arrow.textContent = "›";
+    btn.appendChild(dot); btn.appendChild(name); btn.appendChild(arrow);
+    btn.addEventListener("click", function(){ renderPastDetail(m); });
+    menuBody.appendChild(btn);
+  });
+}
+function copyText(text, btn){
+  var done = function(){
+    var old = btn.textContent;
+    btn.textContent = "コピーしました";
+    setTimeout(function(){ btn.textContent = old; }, 1800);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done, function(){
+      menuMsg.textContent = "コピーできませんでした: " + text;
+    });
+  } else {
+    try{
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+      done();
+    }catch(e){
+      menuMsg.textContent = "コピーできませんでした: " + text;
+    }
+  }
+}
+function renderPastDetail(member){
+  document.getElementById("menuTitle").textContent = member.name + " の過去配信";
+  menuBody.textContent = "";
+  menuMsg.textContent = "";
+  var back = document.createElement("button");
+  back.className = "menu-back"; back.textContent = "‹ メンバー一覧へ戻る";
+  back.addEventListener("click", renderMemberList);
+  menuBody.appendChild(back);
+  var items = (pastData && pastData[member.key]) || [];
+  if (!items.length){
+    var none = document.createElement("p");
+    none.className = "note";
+    none.textContent = "このメンバーの過去配信データがありません。";
+    menuBody.appendChild(none);
+    return;
+  }
+  items.slice(0, 3).forEach(function(item){
+    var box = document.createElement("div"); box.className = "past-item";
+    var title = document.createElement("div"); title.className = "past-title";
+    title.textContent = item.title || "(タイトルなし)";
+    var date = document.createElement("div"); date.className = "past-date";
+    date.textContent = item.date ? String(item.date).slice(0, 10) : "";
+    var actions = document.createElement("div"); actions.className = "past-actions";
+    var copyBtn = document.createElement("button");
+    copyBtn.textContent = "リンクをコピー";
+    copyBtn.addEventListener("click", function(){ copyText(item.url, copyBtn); });
+    var addBtn = document.createElement("button");
+    addBtn.className = "add"; addBtn.textContent = "窓に追加";
+    addBtn.addEventListener("click", function(){
+      var parsed = parseUrl(item.url || "");
+      if (!parsed || parsed.error){
+        menuMsg.textContent = "このリンクは窓に追加できませんでした。";
+        return;
+      }
+      var dup = state.windows.some(function(w){
+        return w.kind === parsed.kind && w.ref === parsed.ref;
+      });
+      if (dup){ menuMsg.textContent = "すでに開いています。"; return; }
+      if (state.windows.length >= MAX){
+        menuMsg.textContent = "窓は最大" + MAX + "つまでです。どれか閉じてから追加してください。";
+        return;
+      }
+      addWindow(parsed.kind, parsed.ref, member.name, member.color, false);
+      setMenu(false);
+    });
+    actions.appendChild(copyBtn); actions.appendChild(addBtn);
+    box.appendChild(title); box.appendChild(date); box.appendChild(actions);
+    menuBody.appendChild(box);
+  });
+}
+
+syncLayout();         // 窓ゼロの状態で開始
+applyQueryWindows();  // ?w= / #w= の引き継ぎ指定がある場合のみ窓を表示
+window.addEventListener("hashchange", function(){
+  applyQueryWindows();
+});
+
+/* アプリ内（blob:）で開かれた場合の警告 */
+(function(){
+  var inBlob = location.protocol === "blob:" || !location.hostname;
+  if (inBlob) document.getElementById("blobWarn").classList.add("show");
+})();
+</script>
+</body>
+</html>
